@@ -81,10 +81,10 @@ class PlayerConnection(private val context: Context) {
     private val _activeSleepTimerOption = MutableStateFlow<SleepTimerOption?>(null)
     val activeSleepTimerOption: StateFlow<SleepTimerOption?> = _activeSleepTimerOption.asStateFlow()
 
-    private val prefs = context.getSharedPreferences("spotify_player_prefs", Context.MODE_PRIVATE)
+    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     init {
-        _currentSong.value = loadLastSong()
+        _currentSong.value = loadLastSong(context)
         connect()
     }
 
@@ -98,25 +98,6 @@ class PlayerConnection(private val context: Context) {
             .putString("last_song_streamUrl", song.streamUrl)
             .putLong("last_song_duration", song.durationMs)
             .apply()
-    }
-
-    private fun loadLastSong(): Song? {
-        val id = prefs.getString("last_song_id", null) ?: return null
-        val title = prefs.getString("last_song_title", "") ?: ""
-        val artist = prefs.getString("last_song_artist", "") ?: ""
-        val album = prefs.getString("last_song_album", "") ?: ""
-        val imageUrl = prefs.getString("last_song_imageUrl", "") ?: ""
-        val streamUrl = prefs.getString("last_song_streamUrl", "") ?: ""
-        val duration = prefs.getLong("last_song_duration", 0L)
-        return Song(
-            id = id,
-            title = title,
-            artist = artist,
-            album = album,
-            imageUrl = imageUrl,
-            streamUrl = streamUrl,
-            durationMs = duration
-        )
     }
 
     private fun connect() {
@@ -330,5 +311,30 @@ class PlayerConnection(private val context: Context) {
         sleepTimerJob?.cancel()
         sleepTimerJob = null
         _activeSleepTimerOption.value = null
+    }
+
+    companion object {
+        private const val PREFS_NAME = "spotify_player_prefs"
+
+        /** The last song played, also used by MediaPlaybackService to resume after a restart. */
+        fun loadLastSong(context: Context): Song? {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val id = prefs.getString("last_song_id", null) ?: return null
+            val title = prefs.getString("last_song_title", "") ?: ""
+            val artist = prefs.getString("last_song_artist", "") ?: ""
+            val album = prefs.getString("last_song_album", "") ?: ""
+            val imageUrl = prefs.getString("last_song_imageUrl", "") ?: ""
+            val streamUrl = prefs.getString("last_song_streamUrl", "") ?: ""
+            val duration = prefs.getLong("last_song_duration", 0L)
+            return Song(
+                id = id,
+                title = title,
+                artist = artist,
+                album = album,
+                imageUrl = imageUrl,
+                streamUrl = streamUrl,
+                durationMs = duration
+            )
+        }
     }
 }

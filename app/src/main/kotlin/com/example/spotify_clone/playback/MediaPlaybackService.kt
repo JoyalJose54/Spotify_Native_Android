@@ -4,7 +4,13 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.util.Log
+import android.view.KeyEvent
 import androidx.annotation.OptIn
+import androidx.core.app.NotificationChannelCompat
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.IntentCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -22,10 +28,19 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.example.spotify_clone.MainActivity
+import com.example.spotify_clone.data.local.AppDatabase
 import com.example.spotify_clone.data.models.Song
+import com.google.common.util.concurrent.ListenableFuture
+import com.google.common.util.concurrent.SettableFuture
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import java.io.File
 import java.util.concurrent.TimeUnit
@@ -50,6 +65,7 @@ object MediaCache {
 class MediaPlaybackService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
     private lateinit var player: ExoPlayer
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val okHttpClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
@@ -112,6 +128,7 @@ class MediaPlaybackService : MediaSessionService() {
 
         mediaSession = MediaSession.Builder(this, player)
             .setSessionActivity(pendingIntent)
+            .setCallback(SessionCallback())
             .build()
     }
 
@@ -119,7 +136,24 @@ class MediaPlaybackService : MediaSessionService() {
         return mediaSession
     }
 
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val result = super.onStartCommand(intent, flags, startId)
+        // Android crashes the app if a foreground start never shows a notification, which is what
+        // happens when there is nothing to play. Play presses are handled by onPlaybackResumption.
+        if (player.mediaItemCount == 0 && !isPlayPress(intent)) stopWithoutPlayback()
+        return result
+    }
+
+    private fun isPlayPress(intent: Intent?): Boolean {
+        if (intent?.action != Intent.ACTION_MEDIA_BUTTON) return false
+        val key = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
+        return key?.keyCode == KeyEvent.KEYCODE_MEDIA_PLAY ||
+            key?.keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE ||
+            key?.keyCode == KeyEvent.KEYCODE_HEADSETHOOK
+    }
+
     override fun onDestroy() {
+        serviceScope.cancel()
         mediaSession?.run {
             player.release()
             release()
@@ -129,20 +163,68 @@ class MediaPlaybackService : MediaSessionService() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        try {
-            val player = mediaSession?.player
-            if (player != null) {
-                player.pause()
-                player.stop()
-                player.clearMediaItems()
+        // Swiping the app away stops the music and removes its notification
+        player.pause()
+        player.stop()
+        player.clearMediaItems()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        NotificationManagerCompat.from(this).cancel(DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID)
+        stopSelf()
+    }
+
+    private inner class SessionCallback : MediaSession.Callback {
+        /**
+         * Called when Play is pressed with nothing loaded, e.g. on a notification left behind after
+         * Android closed the app. Without a song the service can't go to the foreground, and crashes.
+         */
+        override fun onPlaybackResumption(
+            mediaSession: MediaSession,
+            controller: MediaSession.ControllerInfo
+        ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+            val result = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
+            serviceScope.launch {
+                val song = findResumableSong()
+                if (song != null) {
+                    result.set(
+                        MediaSession.MediaItemsWithStartPosition(listOf(songToMediaItem(song)), 0, 0L)
+                    )
+                } else {
+                    stopWithoutPlayback()
+                    result.setException(IllegalStateException("No saved song to resume"))
+                }
             }
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
-        } catch (e: Exception) {
-            // ignore
+            return result
         }
-        super.onTaskRemoved(rootIntent)
-        android.os.Process.killProcess(android.os.Process.myPid())
+    }
+
+    private suspend fun findResumableSong(): Song? {
+        val saved = PlayerConnection.loadLastSong(this) ?: return null
+        if (saved.streamUrl.isNotEmpty()) return saved
+        // The saved copy can lack a stream URL, so look the song up in the local cache
+        return runCatching {
+            AppDatabase.getDatabase(this).songDao().getSongsByIds(listOf(saved.id)).firstOrNull()?.toSong()
+        }.getOrNull()?.takeIf { it.streamUrl.isNotEmpty() }
+    }
+
+    /** Briefly enters the foreground, as Android requires after a foreground start, then stops. */
+    private fun stopWithoutPlayback() {
+        val channelId = DefaultMediaNotificationProvider.DEFAULT_CHANNEL_ID
+        NotificationManagerCompat.from(this).createNotificationChannel(
+            NotificationChannelCompat.Builder(channelId, NotificationManagerCompat.IMPORTANCE_LOW)
+                .setName("Now playing")
+                .build()
+        )
+        val notification = NotificationCompat.Builder(this, channelId)
+            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setContentTitle("Nothing to resume")
+            .build()
+        try {
+            startForeground(DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID, notification)
+        } catch (e: IllegalStateException) {
+            Log.w("MediaPlaybackService", "Could not enter foreground: ${e.message}")
+        }
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
     }
 
     companion object {
