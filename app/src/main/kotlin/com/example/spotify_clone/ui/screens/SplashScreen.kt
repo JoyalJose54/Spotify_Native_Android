@@ -5,6 +5,7 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
@@ -13,13 +14,16 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import com.airbnb.lottie.compose.LottieAnimation
+import com.airbnb.lottie.compose.LottieClipSpec
 import com.airbnb.lottie.compose.LottieCompositionSpec
 import com.airbnb.lottie.compose.animateLottieCompositionAsState
 import com.airbnb.lottie.compose.rememberLottieComposition
@@ -29,17 +33,35 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * Spotify-faithful startup sequence:
- * 1. App logo (ic_spotify_icon_rgb_green) appears and fades in with subtle scale (0–900ms)
- * 2. Original splash animation (R.raw.splash Lottie) plays
- * 3. On animation completion, onComplete() triggers navigation:
- *    - First time user: LoginScreen
- *    - Existing user: HomeScreen
+ * Last frame of R.raw.splash to play.
+ * The file runs to frame 150, but the bars fade out one by one from frame 122
+ * and are all gone by 137, leaving a plain green circle on screen.
+ * Frame 122 is the last moment all three bars are fully visible, so we stop there.
+ */
+private const val SPLASH_END_FRAME = 122
+
+/**
+ * Startup sequence:
+ * 1. App logo appears and fades in with a subtle scale (0–900ms)
+ * 2. Splash Lottie plays (clipped to end on the full logo)
+ * 3. onComplete() navigates on (Login / Home)
+ *
+ * Tapping anywhere during the splash skips straight to step 3.
  */
 @Composable
 fun SplashScreen(onComplete: () -> Unit) {
-    // 0 = App Logo, 1 = Lottie Splash Animation, 2 = Complete
+    // 0 = App Logo, 1 = Lottie Splash Animation
     var phase by remember { mutableStateOf(0) }
+
+    // Make sure onComplete runs exactly once (tap + animation end can both fire)
+    var finished by remember { mutableStateOf(false) }
+    val currentOnComplete by rememberUpdatedState(onComplete)
+    val finish: () -> Unit = {
+        if (!finished) {
+            finished = true
+            currentOnComplete()
+        }
+    }
 
     // Phase 1: Logo animation
     val logoScale = remember { Animatable(0.75f) }
@@ -50,11 +72,12 @@ fun SplashScreen(onComplete: () -> Unit) {
     val composition by rememberLottieComposition(LottieCompositionSpec.RawRes(R.raw.splash))
     var startLottie by remember { mutableStateOf(false) }
 
-    val lottieProgress by animateLottieCompositionAsState(
+    val lottieState = animateLottieCompositionAsState(
         composition = composition,
-        isPlaying = startLottie,
+        isPlaying = startLottie && !finished,
         iterations = 1,
-        speed = 1.0f
+        speed = 1.0f,
+        clipSpec = LottieClipSpec.Frame(min = 0, max = SPLASH_END_FRAME)
     )
 
     LaunchedEffect(Unit) {
@@ -71,20 +94,24 @@ fun SplashScreen(onComplete: () -> Unit) {
         startLottie = true
     }
 
-    // Step 3: Trigger onComplete when Lottie finishes
-    LaunchedEffect(lottieProgress, startLottie) {
-        if (startLottie && lottieProgress >= 0.99f) {
-            onComplete()
+    // Step 3: Navigate as soon as the clipped animation reaches its last frame
+    LaunchedEffect(lottieState.isAtEnd, startLottie) {
+        if (startLottie && lottieState.isAtEnd) {
+            finish()
         }
     }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(SpotifyColors.black),
+            .background(SpotifyColors.black)
+            // Tap anywhere to skip the splash
+            .pointerInput(Unit) {
+                detectTapGestures { finish() }
+            },
         contentAlignment = Alignment.Center
     ) {
-        // ── Phase 1: Spotify App Logo ──────────────────────────────────────────
+        // ── Phase 1: App Logo ──────────────────────────────────────────────────
         if (phase == 0 || logoExitAlpha.value > 0.01f) {
             Image(
                 painter = painterResource(id = R.drawable.ic_spotify_icon_rgb_green),
@@ -100,11 +127,11 @@ fun SplashScreen(onComplete: () -> Unit) {
             )
         }
 
-        // ── Phase 2: Original Lottie Splash Animation ──────────────────────────
+        // ── Phase 2: Splash Lottie Animation ───────────────────────────────────
         if (phase == 1 && composition != null) {
             LottieAnimation(
                 composition = composition,
-                progress = { lottieProgress },
+                progress = { lottieState.progress },
                 modifier = Modifier.size(220.dp)
             )
         }

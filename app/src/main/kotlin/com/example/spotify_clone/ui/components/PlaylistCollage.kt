@@ -21,7 +21,10 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.isSpecified
+import androidx.compose.ui.platform.LocalContext
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.request.crossfade
 import com.example.spotify_clone.data.models.Playlist
 import com.example.spotify_clone.data.models.Song
 import com.example.spotify_clone.ui.theme.SpotifyColors
@@ -34,6 +37,7 @@ fun PlaylistCollage(
     modifier: Modifier = Modifier,
     cornerRadius: Dp = 4.dp
 ) {
+    val context = LocalContext.current
     val tracks = if (currentTracks.isNotEmpty()) currentTracks else playlist.tracks
     val selectedUrls = androidx.compose.runtime.remember(playlist.imageUrl, tracks) {
         if (playlist.imageUrl.isNotEmpty()) emptyList()
@@ -57,6 +61,29 @@ fun PlaylistCollage(
         }
     }
 
+    val singleImageRequest = androidx.compose.runtime.remember(playlist.imageUrl, selectedUrls) {
+        val targetUrl = playlist.imageUrl.ifEmpty { selectedUrls.firstOrNull() ?: "" }
+        if (targetUrl.isNotEmpty()) {
+            ImageRequest.Builder(context)
+                .data(targetUrl)
+                .size(240, 240)
+                .crossfade(150)
+                .build()
+        } else null
+    }
+
+    val gridImageRequests = androidx.compose.runtime.remember(finalGridUrls) {
+        if (finalGridUrls.size == 4) {
+            finalGridUrls.map { url ->
+                ImageRequest.Builder(context)
+                    .data(url)
+                    .size(140, 140)
+                    .crossfade(150)
+                    .build()
+            }
+        } else emptyList()
+    }
+
     val boxModifier = if (size.isSpecified) {
         modifier.size(size)
     } else {
@@ -69,31 +96,24 @@ fun PlaylistCollage(
             .background(SpotifyColors.surface),
         contentAlignment = Alignment.Center
     ) {
-        if (playlist.imageUrl.isNotEmpty()) {
+        if (singleImageRequest != null && (playlist.imageUrl.isNotEmpty() || selectedUrls.size == 1)) {
             AsyncImage(
-                model = playlist.imageUrl,
+                model = singleImageRequest,
                 contentDescription = playlist.name,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
-        } else if (selectedUrls.size == 1) {
-            AsyncImage(
-                model = selectedUrls[0],
-                contentDescription = playlist.name,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-        } else if (finalGridUrls.size == 4) {
+        } else if (gridImageRequests.size == 4) {
             Column(modifier = Modifier.fillMaxSize()) {
                 Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     AsyncImage(
-                        model = finalGridUrls[0],
+                        model = gridImageRequests[0],
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.weight(1f).fillMaxHeight()
                     )
                     AsyncImage(
-                        model = finalGridUrls[1],
+                        model = gridImageRequests[1],
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.weight(1f).fillMaxHeight()
@@ -101,13 +121,13 @@ fun PlaylistCollage(
                 }
                 Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     AsyncImage(
-                        model = finalGridUrls[2],
+                        model = gridImageRequests[2],
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.weight(1f).fillMaxHeight()
                     )
                     AsyncImage(
-                        model = finalGridUrls[3],
+                        model = gridImageRequests[3],
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.weight(1f).fillMaxHeight()

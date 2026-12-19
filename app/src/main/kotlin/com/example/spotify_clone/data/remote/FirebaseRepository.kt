@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
+import java.util.concurrent.Executors
 
 data class TopArtistEntry(
     val artist: String,
@@ -43,6 +44,9 @@ class FirebaseRepository(private val context: Context) {
     private val songDao = database.songDao()
     private val ingestionService = IngestionService(context)
     private val repositoryScope = CoroutineScope(Dispatchers.IO)
+
+    // Parses library snapshots off the main thread; single thread keeps them in order
+    private val tracksExecutor = Executors.newSingleThreadExecutor()
 
     val currentUserId: String? get() = auth.currentUser?.uid
     val isLoggedIn: Boolean get() = auth.currentUser != null
@@ -96,7 +100,8 @@ class FirebaseRepository(private val context: Context) {
                 val local = songDao.getAllSongs().firstOrNull()?.map { it.toSong() } ?: emptyList()
                 if (local.isNotEmpty()) {
                     val sorted = local.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.title })
-                    _allSongsFlow.value = sorted
+                    // Don't overwrite fresher Firestore data if it arrived first
+                    _allSongsFlow.compareAndSet(emptyList(), sorted)
                 }
             } catch (e: Exception) {
                 Log.w("FirebaseRepository", "Room cache read error: ${e.message}")
@@ -105,7 +110,7 @@ class FirebaseRepository(private val context: Context) {
 
         // 2. Single shared Firestore listener for entire app lifecycle
         firestore.collection("tracks")
-            .addSnapshotListener { snapshot: QuerySnapshot?, error: FirebaseFirestoreException? ->
+            .addSnapshotListener(tracksExecutor) { snapshot: QuerySnapshot?, error: FirebaseFirestoreException? ->
                 if (error != null) {
                     Log.w("FirebaseRepository", "Firestore tracks listener error: ${error.message}")
                     return@addSnapshotListener
@@ -126,9 +131,12 @@ class FirebaseRepository(private val context: Context) {
                         _allSongsFlow.value = songs
                     }
 
-                    repositoryScope.launch {
+                    // Only write songs that changed, not the whole library on every play count update
+                    val changedIds = snapshot.documentChanges.mapTo(HashSet()) { it.document.id }
+                    val changedSongs = songs.filter { it.id in changedIds }
+                    if (changedSongs.isNotEmpty()) repositoryScope.launch {
                         try {
-                            songDao.insertSongs(songs.map { CachedSongEntity.fromSong(it) })
+                            songDao.insertSongs(changedSongs.map { CachedSongEntity.fromSong(it) })
                         } catch (e: Exception) {
                             Log.w("FirebaseRepository", "Room cache write error: ${e.message}")
                         }

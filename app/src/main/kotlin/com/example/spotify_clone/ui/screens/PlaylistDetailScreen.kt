@@ -127,7 +127,11 @@ fun PlaylistDetailScreen(
     var selectedTrackForOptions by remember { mutableStateOf<Song?>(null) }
     var selectedTrackForSave by remember { mutableStateOf<Song?>(null) }
 
-    val allPlaylists by repository.streamRawPlaylists().collectAsState(initial = emptyList())
+    val rawPlaylistsFlow = remember(playlist.id) {
+        if (playlist.id == "all_songs") repository.streamRawPlaylists()
+        else kotlinx.coroutines.flow.flowOf(emptyList())
+    }
+    val allPlaylists by rawPlaylistsFlow.collectAsState(initial = emptyList())
     val unreferencedCount by remember(liveSongs, allPlaylists) {
         derivedStateOf {
             if (playlist.id != "all_songs") 0

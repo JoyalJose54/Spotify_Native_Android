@@ -2,6 +2,7 @@ package com.example.spotify_clone.ui.components
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,18 +23,26 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.request.crossfade
 import com.example.spotify_clone.data.models.Song
 import com.example.spotify_clone.ui.theme.SpotifyColors
 import com.example.spotify_clone.ui.theme.SpotifyMixFontFamily
+import com.example.spotify_clone.utils.thumbnailUrl
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -49,6 +58,41 @@ fun TrackListItem(
     onLongClick: (() -> Unit)? = null,
     trailingContent: (@Composable () -> Unit)? = null
 ) {
+    val context = LocalContext.current
+    // Falls back to the original cover if the small version can't be loaded
+    var thumbnailFailed by remember(song.imageUrl) { mutableStateOf(false) }
+    val imageRequest = remember(song.imageUrl, thumbnailFailed) {
+        if (song.imageUrl.isNotEmpty()) {
+            // Cached by URL, so songs sharing a cover share one download
+            ImageRequest.Builder(context)
+                .data(if (thumbnailFailed) song.imageUrl else thumbnailUrl(song.imageUrl))
+                .size(128, 128)
+                .crossfade(150)
+                .build()
+        } else null
+    }
+
+    val itemClickModifier = if (onLongClick != null) {
+        Modifier.combinedClickable(
+            onClick = {
+                if (isSelectionMode) {
+                    onSelectedChange?.invoke(!isSelected)
+                } else {
+                    onClick()
+                }
+            },
+            onLongClick = onLongClick
+        )
+    } else {
+        Modifier.clickable {
+            if (isSelectionMode) {
+                onSelectedChange?.invoke(!isSelected)
+            } else {
+                onClick()
+            }
+        }
+    }
+
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -58,16 +102,7 @@ fun TrackListItem(
         Row(
             modifier = Modifier
                 .weight(1f)
-                .combinedClickable(
-                    onClick = {
-                        if (isSelectionMode) {
-                            onSelectedChange?.invoke(!isSelected)
-                        } else {
-                            onClick()
-                        }
-                    },
-                    onLongClick = onLongClick
-                ),
+                .then(itemClickModifier),
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (isSelectionMode) {
@@ -90,11 +125,12 @@ fun TrackListItem(
                     .background(SpotifyColors.surface),
                 contentAlignment = Alignment.Center
             ) {
-                if (song.imageUrl.isNotEmpty()) {
+                if (imageRequest != null) {
                     AsyncImage(
-                        model = song.imageUrl,
+                        model = imageRequest,
                         contentDescription = song.title,
                         contentScale = ContentScale.Crop,
+                        onError = { thumbnailFailed = true },
                         modifier = Modifier.fillMaxSize()
                     )
                 } else {
@@ -151,3 +187,4 @@ fun TrackListItem(
         }
     }
 }
+

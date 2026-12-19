@@ -40,12 +40,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.request.crossfade
 import com.example.spotify_clone.R
 import com.example.spotify_clone.data.models.Playlist
 import com.example.spotify_clone.data.models.Song
@@ -353,9 +356,10 @@ fun HomeScreen(
                             tracks = allSongs
                         )
                     }
+                    val allSongsPreview = remember(allSongs) { allSongs.take(4) }
                     PlaylistCollage(
                         playlist = allSongsPl,
-                        currentTracks = allSongs.take(4),
+                        currentTracks = allSongsPreview,
                         size = 48.dp,
                         cornerRadius = 4.dp
                     )
@@ -514,6 +518,7 @@ fun TopGridTile(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     Row(
         modifier = modifier
             .height(56.dp)
@@ -524,9 +529,10 @@ fun TopGridTile(
     ) {
         when (item) {
             is TopGridItem.FromPlaylist -> {
+                val previewTracks = remember(item.playlist.tracks) { item.playlist.tracks.take(4) }
                 PlaylistCollage(
                     playlist = item.playlist,
-                    currentTracks = item.playlist.tracks.take(4),
+                    currentTracks = previewTracks,
                     size = 56.dp,
                     cornerRadius = 0.dp
                 )
@@ -545,13 +551,24 @@ fun TopGridTile(
                 )
             }
             is TopGridItem.FromSong -> {
+                val songImageRequest = remember(item.song.imageUrl) {
+                    if (item.song.imageUrl.isNotEmpty()) {
+                        ImageRequest.Builder(context)
+                            .data(item.song.imageUrl)
+                            .size(160, 160)
+                            .memoryCacheKey("topgrid_${item.song.id}")
+                            .diskCacheKey("topgrid_${item.song.id}")
+                            .crossfade(150)
+                            .build()
+                    } else null
+                }
                 Box(
                     modifier = Modifier.size(56.dp).background(Color(0xFF333333)),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (item.song.imageUrl.isNotEmpty()) {
+                    if (songImageRequest != null) {
                         AsyncImage(
-                            model = item.song.imageUrl,
+                            model = songImageRequest,
                             contentDescription = null,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
@@ -620,6 +637,19 @@ fun SongCarouselCard(
     modifier: Modifier = Modifier,
     subtitle: String? = null
 ) {
+    val context = LocalContext.current
+    val imageRequest = remember(song.imageUrl) {
+        if (song.imageUrl.isNotEmpty()) {
+            ImageRequest.Builder(context)
+                .data(song.imageUrl)
+                .size(280, 280)
+                .memoryCacheKey("carousel_${song.id}")
+                .diskCacheKey("carousel_${song.id}")
+                .crossfade(150)
+                .build()
+        } else null
+    }
+
     Column(
         modifier = modifier
             .width(140.dp)
@@ -632,9 +662,9 @@ fun SongCarouselCard(
                 .background(SpotifyColors.surface),
             contentAlignment = Alignment.Center
         ) {
-            if (song.imageUrl.isNotEmpty()) {
+            if (imageRequest != null) {
                 AsyncImage(
-                    model = song.imageUrl,
+                    model = imageRequest,
                     contentDescription = song.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -730,6 +760,16 @@ fun RadioStationCard(
     )
     val cardColor = remember(artistName) { colors[abs(artistName.hashCode()) % colors.size] }
     val images = remember(songs) { songs.map { it.imageUrl }.filter { it.isNotEmpty() }.take(3) }
+    val context = LocalContext.current
+    val imageRequests = remember(images) {
+        images.map { url ->
+            ImageRequest.Builder(context)
+                .data(url)
+                .size(120, 120)
+                .crossfade(150)
+                .build()
+        }
+    }
 
     Column(
         modifier = modifier
@@ -771,9 +811,9 @@ fun RadioStationCard(
                     .align(Alignment.Center)
             ) {
                 when {
-                    images.size == 1 -> {
+                    imageRequests.size == 1 -> {
                         AsyncImage(
-                            model = images[0],
+                            model = imageRequests[0],
                             contentDescription = null,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
@@ -782,9 +822,9 @@ fun RadioStationCard(
                                 .clip(CircleShape)
                         )
                     }
-                    images.size == 2 -> {
+                    imageRequests.size == 2 -> {
                         AsyncImage(
-                            model = images[0],
+                            model = imageRequests[0],
                             contentDescription = null,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
@@ -793,7 +833,7 @@ fun RadioStationCard(
                                 .clip(CircleShape)
                         )
                         AsyncImage(
-                            model = images[1],
+                            model = imageRequests[1],
                             contentDescription = null,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
@@ -802,9 +842,9 @@ fun RadioStationCard(
                                 .clip(CircleShape)
                         )
                     }
-                    images.size >= 3 -> {
+                    imageRequests.size >= 3 -> {
                         AsyncImage(
-                            model = images[0],
+                            model = imageRequests[0],
                             contentDescription = null,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
@@ -813,7 +853,7 @@ fun RadioStationCard(
                                 .clip(CircleShape)
                         )
                         AsyncImage(
-                            model = images[2],
+                            model = imageRequests[2],
                             contentDescription = null,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
@@ -822,7 +862,7 @@ fun RadioStationCard(
                                 .clip(CircleShape)
                         )
                         AsyncImage(
-                            model = images[1],
+                            model = imageRequests[1],
                             contentDescription = null,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier

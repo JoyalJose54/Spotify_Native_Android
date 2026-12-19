@@ -82,12 +82,19 @@ fun MainScreen(
     var addSongsForPlaylist by remember { mutableStateOf<Pair<String, List<String>>?>(null) } // (playlistId, existingIds)
     var editPlaylistForPlaylist by remember { mutableStateOf<Pair<String, List<Song>>?>(null) } // (playlistId, songs)
 
+    // Keep one Firestore listener per stream instead of reconnecting on every recomposition
+    val userId = repository.currentUserId
     val allSongs by repository.streamAllSongs().collectAsState(initial = emptyList())
-    val rawPlaylists by repository.streamPlaylists().collectAsState(initial = emptyList())
-    val playlistOrder by repository.streamPlaylistOrder().collectAsState(initial = repository.getCachedPlaylistOrder())
-    val recentlyPlayed by repository.streamRecentlyPlayed().collectAsState(initial = emptyList())
-    val topTracks by repository.streamTopTracks(limit = 1).collectAsState(initial = emptyList())
-    val topArtists by repository.streamTopArtists(limit = 1).collectAsState(initial = emptyList())
+    val rawPlaylists by remember(repository, userId) { repository.streamPlaylists() }
+        .collectAsState(initial = emptyList())
+    val playlistOrder by remember(repository, userId) { repository.streamPlaylistOrder() }
+        .collectAsState(initial = repository.getCachedPlaylistOrder())
+    val recentlyPlayed by remember(repository, userId) { repository.streamRecentlyPlayed() }
+        .collectAsState(initial = emptyList())
+    val topTracks by remember(repository, userId) { repository.streamTopTracks(limit = 1) }
+        .collectAsState(initial = emptyList())
+    val topArtists by remember(repository, userId) { repository.streamTopArtists(limit = 1) }
+        .collectAsState(initial = emptyList())
 
     val topSongTitle = remember(topTracks) {
         topTracks.firstOrNull()?.first?.title
@@ -105,12 +112,9 @@ fun MainScreen(
     val isPlaying by playerConnection.isPlaying.collectAsState()
     val isBuffering by playerConnection.isBuffering.collectAsState()
     val isShuffle by playerConnection.isShuffle.collectAsState()
-    val positionMs by playerConnection.currentPositionMs.collectAsState()
-    val durationMs by playerConnection.durationMs.collectAsState()
     val playlistName by playerConnection.currentPlaylistName.collectAsState()
     val queue by playerConnection.playlist.collectAsState()
     val queueIndex by playerConnection.queueIndex.collectAsState()
-    val likedSongIds by repository.streamLikedSongIds().collectAsState(initial = emptySet())
 
     val scope = rememberCoroutineScope()
 
@@ -197,9 +201,13 @@ fun MainScreen(
                         )
                     }
                     selectedPlaylist != null -> {
+                        val currentPlaylist = selectedPlaylist!!
+                        val playlistSongsFlow = remember(currentPlaylist.id) {
+                            repository.streamPlaylistSongs(currentPlaylist.id)
+                        }
                         PlaylistDetailScreen(
-                            playlist = selectedPlaylist!!,
-                            playlistSongsFlow = repository.streamPlaylistSongs(selectedPlaylist!!.id),
+                            playlist = currentPlaylist,
+                            playlistSongsFlow = playlistSongsFlow,
                             currentPlayingSongId = currentSong?.id,
                             repository = repository,
                             onBackClick = { selectedPlaylist = null },
@@ -211,7 +219,7 @@ fun MainScreen(
                                 playerConnection.playSong(
                                     song = song,
                                     queue = playlistQueue,
-                                    playlistName = selectedPlaylist!!.name
+                                    playlistName = currentPlaylist.name
                                 )
                             },
                             onNavigateToAddSongs = { plId, existingIds ->
@@ -227,11 +235,27 @@ fun MainScreen(
                         )
                     }
                     else -> {
-                        val openPlaylist: (Playlist) -> Unit = { pl ->
-                            if (pl.id == "all_songs") {
-                                pendingProtectedPlaylist = pl
-                            } else {
-                                selectedPlaylist = pl
+                        val openPlaylist: (Playlist) -> Unit = remember {
+                            { pl ->
+                                if (pl.id == "all_songs") {
+                                    pendingProtectedPlaylist = pl
+                                } else {
+                                    selectedPlaylist = pl
+                                }
+                            }
+                        }
+
+                        val onHomeSongClick: (Song, List<Song>) -> Unit = remember {
+                            { song, homeQueue ->
+                                scope.launch {
+                                    repository.incrementPlayCount(song.id)
+                                    repository.recordRecentlyPlayed(song.id)
+                                }
+                                playerConnection.playSong(
+                                    song = song,
+                                    queue = homeQueue,
+                                    playlistName = "Home"
+                                )
                             }
                         }
 
@@ -245,17 +269,7 @@ fun MainScreen(
                                 topSongTitle = topSongTitle,
                                 topArtistName = topArtistName,
                                 onPlaylistClick = openPlaylist,
-                                onSongClick = { song, homeQueue ->
-                                    scope.launch {
-                                        repository.incrementPlayCount(song.id)
-                                        repository.recordRecentlyPlayed(song.id)
-                                    }
-                                    playerConnection.playSong(
-                                        song = song,
-                                        queue = homeQueue,
-                                        playlistName = "Home"
-                                    )
-                                },
+                                onSongClick = onHomeSongClick,
                                 onNavigateToTopSongs = { isTopSongsOpen = true },
                                 onNavigateToTopArtists = { isTopArtistsOpen = true }
                             )
@@ -377,40 +391,26 @@ fun MainScreen(
                 bottomBarHeight = totalBottomBarHeight,
                 containerColor = currentSongPalette.bgColor,
                 miniPlayer = {
-                    MiniPlayer(
+                    ActiveMiniPlayer(
+                        playerConnection = playerConnection,
                         song = currentSong!!,
                         isPlaying = isPlaying,
                         isBuffering = isBuffering,
-                        positionMs = positionMs,
-                        durationMs = durationMs,
-                        onPlayPauseClick = { playerConnection.togglePlayPause() },
-                        onNextClick = { playerConnection.seekNext() },
-                        onPreviousClick = { playerConnection.seekPrevious() },
-                        onExpandClick = { isNowPlayingExpanded = true },
-                        applyCardShape = false
+                        onExpandClick = { isNowPlayingExpanded = true }
                     )
                 },
                 fullPlayer = {
-                    NowPlayingScreen(
+                    ActiveNowPlayingScreen(
+                        playerConnection = playerConnection,
+                        repository = repository,
                         song = currentSong!!,
                         isPlaying = isPlaying,
                         isBuffering = isBuffering,
                         isShuffle = isShuffle,
-                        positionMs = positionMs,
-                        durationMs = durationMs,
                         playlistName = playlistName,
                         queue = queue,
                         queueIndex = queueIndex,
-                        onPlayPauseClick = { playerConnection.togglePlayPause() },
-                        onNextClick = { playerConnection.seekNext() },
-                        onPreviousClick = { playerConnection.seekPrevious() },
-                        onSeek = { targetMs -> playerConnection.seekTo(targetMs) },
-                        onShuffleClick = { playerConnection.toggleShuffle() },
-                        onRepeatClick = { playerConnection.toggleRepeatMode() },
-                        onQueueItemClick = { index -> playerConnection.skipToQueueIndex(index) },
                         onCollapseClick = { isNowPlayingExpanded = false },
-                        repository = repository,
-                        playerConnection = playerConnection,
                         onNavigateToAlbum = { albId, albTitle, albImg ->
                             isNowPlayingExpanded = false
                             activeAlbum = Triple(albId, albTitle, albImg)
@@ -467,3 +467,68 @@ private fun SpotifyNavItem(
         )
     }
 }
+
+@Composable
+private fun ActiveMiniPlayer(
+    playerConnection: PlayerConnection,
+    song: Song,
+    isPlaying: Boolean,
+    isBuffering: Boolean,
+    onExpandClick: () -> Unit
+) {
+    val positionMs by playerConnection.currentPositionMs.collectAsState()
+    val durationMs by playerConnection.durationMs.collectAsState()
+    MiniPlayer(
+        song = song,
+        isPlaying = isPlaying,
+        isBuffering = isBuffering,
+        positionMs = positionMs,
+        durationMs = durationMs,
+        onPlayPauseClick = { playerConnection.togglePlayPause() },
+        onNextClick = { playerConnection.seekNext() },
+        onPreviousClick = { playerConnection.seekPrevious() },
+        onExpandClick = onExpandClick,
+        applyCardShape = false
+    )
+}
+
+@Composable
+private fun ActiveNowPlayingScreen(
+    playerConnection: PlayerConnection,
+    repository: FirebaseRepository,
+    song: Song,
+    isPlaying: Boolean,
+    isBuffering: Boolean,
+    isShuffle: Boolean,
+    playlistName: String?,
+    queue: List<Song>,
+    queueIndex: Int,
+    onCollapseClick: () -> Unit,
+    onNavigateToAlbum: ((albumId: String, title: String, imageUrl: String) -> Unit)?
+) {
+    val positionMs by playerConnection.currentPositionMs.collectAsState()
+    val durationMs by playerConnection.durationMs.collectAsState()
+    NowPlayingScreen(
+        song = song,
+        isPlaying = isPlaying,
+        isBuffering = isBuffering,
+        isShuffle = isShuffle,
+        positionMs = positionMs,
+        durationMs = durationMs,
+        playlistName = playlistName,
+        queue = queue,
+        queueIndex = queueIndex,
+        onPlayPauseClick = { playerConnection.togglePlayPause() },
+        onNextClick = { playerConnection.seekNext() },
+        onPreviousClick = { playerConnection.seekPrevious() },
+        onSeek = { targetMs -> playerConnection.seekTo(targetMs) },
+        onShuffleClick = { playerConnection.toggleShuffle() },
+        onRepeatClick = { playerConnection.toggleRepeatMode() },
+        onQueueItemClick = { index -> playerConnection.skipToQueueIndex(index) },
+        onCollapseClick = onCollapseClick,
+        repository = repository,
+        playerConnection = playerConnection,
+        onNavigateToAlbum = onNavigateToAlbum
+    )
+}
+

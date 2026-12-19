@@ -129,7 +129,9 @@ fun NowPlayingScreen(
     val currentRepeatMode by (playerConnection?.repeatMode?.collectAsState()
         ?: remember { mutableIntStateOf(Player.REPEAT_MODE_OFF) })
 
-    val likedSongIds by (repository?.streamLikedSongIds()?.collectAsState(initial = emptySet())
+    // Remembered because this screen recomposes several times a second while playing
+    val likedSongsFlow = remember(repository, repository?.currentUserId) { repository?.streamLikedSongIds() }
+    val likedSongIds by (likedSongsFlow?.collectAsState(initial = emptySet())
         ?: remember { mutableStateOf(emptySet()) })
     val isLiked = likedSongIds.contains(song.id)
 
