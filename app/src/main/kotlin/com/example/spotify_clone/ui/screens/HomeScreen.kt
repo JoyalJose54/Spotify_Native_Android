@@ -71,6 +71,7 @@ fun HomeScreen(
     onPlaylistClick: (Playlist) -> Unit,
     onSongClick: (song: Song, queue: List<Song>) -> Unit,
     onNavigateToTopSongs: () -> Unit = {},
+    onOpenWrapped: () -> Unit = {},
     onNavigateToTopArtists: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -252,7 +253,12 @@ fun HomeScreen(
         // ── 4. Spotify Wrapped Card ───────────────────────────────────────────
         item {
             Column(modifier = Modifier.padding(horizontal = 16.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onOpenWrapped)
+                ) {
                     Box(
                         modifier = Modifier
                             .size(52.dp)
@@ -289,6 +295,12 @@ fun HomeScreen(
                             fontWeight = FontWeight.Bold,
                             fontSize = 20.sp,
                             color = Color.White
+                        )
+                        Text(
+                            text = "Tap to play your story",
+                            fontFamily = SpotifyMixFontFamily,
+                            fontSize = 12.sp,
+                            color = SpotifyColors.green
                         )
                     }
                 }

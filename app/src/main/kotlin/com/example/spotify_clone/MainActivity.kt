@@ -15,6 +15,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import com.example.spotify_clone.data.remote.FirebaseRepository
 import com.example.spotify_clone.playback.PlayerConnection
+import com.example.spotify_clone.playback.audio.EqualizerManager
 import com.example.spotify_clone.ui.screens.*
 import com.example.spotify_clone.ui.theme.SpotifyColors
 import com.example.spotify_clone.ui.theme.SpotifyTheme
@@ -32,6 +33,7 @@ class MainActivity : ComponentActivity() {
 
         repository = FirebaseRepository(this)
         playerConnection = PlayerConnection(this)
+        EqualizerManager.init(this)
 
         val prefs = getSharedPreferences("spotify_prefs", Context.MODE_PRIVATE)
 

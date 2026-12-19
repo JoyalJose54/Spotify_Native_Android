@@ -81,24 +81,12 @@ class PlayerConnection(private val context: Context) {
     private val _activeSleepTimerOption = MutableStateFlow<SleepTimerOption?>(null)
     val activeSleepTimerOption: StateFlow<SleepTimerOption?> = _activeSleepTimerOption.asStateFlow()
 
-    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-
     init {
         _currentSong.value = loadLastSong(context)
         connect()
     }
 
-    private fun saveLastSong(song: Song) {
-        prefs.edit()
-            .putString("last_song_id", song.id)
-            .putString("last_song_title", song.title)
-            .putString("last_song_artist", song.artist)
-            .putString("last_song_album", song.album)
-            .putString("last_song_imageUrl", song.imageUrl)
-            .putString("last_song_streamUrl", song.streamUrl)
-            .putLong("last_song_duration", song.durationMs)
-            .apply()
-    }
+    private fun saveLastSong(song: Song) = saveLastSong(context, song)
 
     private fun connect() {
         val sessionToken = SessionToken(context, ComponentName(context, MediaPlaybackService::class.java))
@@ -315,6 +303,20 @@ class PlayerConnection(private val context: Context) {
 
     companion object {
         private const val PREFS_NAME = "spotify_player_prefs"
+
+        /** Saves the song, keeping a known stream URL or duration if this copy of it lacks one. */
+        fun saveLastSong(context: Context, song: Song) {
+            val known = loadLastSong(context)?.takeIf { it.id == song.id }
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                .putString("last_song_id", song.id)
+                .putString("last_song_title", song.title)
+                .putString("last_song_artist", song.artist)
+                .putString("last_song_album", song.album)
+                .putString("last_song_imageUrl", song.imageUrl)
+                .putString("last_song_streamUrl", song.streamUrl.ifEmpty { known?.streamUrl.orEmpty() })
+                .putLong("last_song_duration", if (song.durationMs > 0) song.durationMs else known?.durationMs ?: 0L)
+                .apply()
+        }
 
         /** The last song played, also used by MediaPlaybackService to resume after a restart. */
         fun loadLastSong(context: Context): Song? {

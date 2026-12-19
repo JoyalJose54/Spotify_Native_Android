@@ -34,6 +34,8 @@ import androidx.media3.session.MediaSessionService
 import com.example.spotify_clone.MainActivity
 import com.example.spotify_clone.data.local.AppDatabase
 import com.example.spotify_clone.data.models.Song
+import com.example.spotify_clone.playback.audio.EqualizerManager
+import com.example.spotify_clone.widget.NowPlayingWidget
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import kotlinx.coroutines.CoroutineScope
@@ -118,6 +120,25 @@ class MediaPlaybackService : MediaSessionService() {
             .setHandleAudioBecomingNoisy(true)
             .build()
 
+        EqualizerManager.init(this)
+        EqualizerManager.attach(player.audioSessionId)
+        player.addListener(object : Player.Listener {
+            override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                EqualizerManager.attach(audioSessionId)
+            }
+
+            override fun onEvents(player: Player, events: Player.Events) {
+                if (events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)) {
+                    player.currentMediaItem?.let {
+                        PlayerConnection.saveLastSong(this@MediaPlaybackService, mediaItemToSong(it))
+                    }
+                }
+                if (events.containsAny(Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_IS_PLAYING_CHANGED)) {
+                    updateWidget(player.isPlaying)
+                }
+            }
+        })
+
         val activityIntent = Intent(this, MainActivity::class.java)
         val pendingIntent = PendingIntent.getActivity(
             this,
@@ -138,6 +159,10 @@ class MediaPlaybackService : MediaSessionService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val result = super.onStartCommand(intent, flags, startId)
+        if (intent?.action in WIDGET_ACTIONS) {
+            handleWidgetAction(intent?.action)
+            return result
+        }
         // Android crashes the app if a foreground start never shows a notification, which is what
         // happens when there is nothing to play. Play presses are handled by onPlaybackResumption.
         if (player.mediaItemCount == 0 && !isPlayPress(intent)) stopWithoutPlayback()
@@ -152,8 +177,47 @@ class MediaPlaybackService : MediaSessionService() {
             key?.keyCode == KeyEvent.KEYCODE_HEADSETHOOK
     }
 
+    private fun handleWidgetAction(action: String?) {
+        // Lets Media3 show its notification even if the app screen never opened
+        mediaSession?.let { addSession(it) }
+        if (action == ACTION_WIDGET_TOGGLE && isPlaybackOngoing() && player.playWhenReady) {
+            player.pause()
+            return
+        }
+
+        // Everything else starts playback. Media3 replaces this notification once it does.
+        if (!isPlaybackOngoing()) enterForeground(player.mediaMetadata.title ?: "Starting playback")
+        if (player.mediaItemCount == 0) {
+            serviceScope.launch {
+                val song = findResumableSong()
+                if (song == null) {
+                    stopWithoutPlayback()
+                } else {
+                    player.setMediaItem(songToMediaItem(song))
+                    player.prepare()
+                    player.play()
+                }
+            }
+            return
+        }
+        when (action) {
+            ACTION_WIDGET_NEXT -> player.seekToNextMediaItem()
+            ACTION_WIDGET_PREVIOUS -> player.seekToPreviousMediaItem()
+        }
+        if (player.playbackState == Player.STATE_IDLE) player.prepare()
+        if (player.playbackState == Player.STATE_ENDED) player.seekToDefaultPosition()
+        player.play()
+    }
+
+    private fun updateWidget(isPlaying: Boolean) {
+        NowPlayingWidget.isPlaying = isPlaying
+        NowPlayingWidget.refresh(this)
+    }
+
     override fun onDestroy() {
         serviceScope.cancel()
+        EqualizerManager.release()
+        updateWidget(isPlaying = false)
         mediaSession?.run {
             player.release()
             release()
@@ -208,6 +272,12 @@ class MediaPlaybackService : MediaSessionService() {
 
     /** Briefly enters the foreground, as Android requires after a foreground start, then stops. */
     private fun stopWithoutPlayback() {
+        enterForeground("Nothing to resume")
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    private fun enterForeground(title: CharSequence) {
         val channelId = DefaultMediaNotificationProvider.DEFAULT_CHANNEL_ID
         NotificationManagerCompat.from(this).createNotificationChannel(
             NotificationChannelCompat.Builder(channelId, NotificationManagerCompat.IMPORTANCE_LOW)
@@ -216,18 +286,30 @@ class MediaPlaybackService : MediaSessionService() {
         )
         val notification = NotificationCompat.Builder(this, channelId)
             .setSmallIcon(android.R.drawable.ic_media_play)
-            .setContentTitle("Nothing to resume")
+            .setContentTitle(title)
             .build()
         try {
             startForeground(DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID, notification)
         } catch (e: IllegalStateException) {
             Log.w("MediaPlaybackService", "Could not enter foreground: ${e.message}")
         }
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
     }
 
     companion object {
+        const val ACTION_WIDGET_TOGGLE = "com.example.spotify_clone.widget.TOGGLE"
+        const val ACTION_WIDGET_NEXT = "com.example.spotify_clone.widget.NEXT"
+        const val ACTION_WIDGET_PREVIOUS = "com.example.spotify_clone.widget.PREVIOUS"
+        private val WIDGET_ACTIONS = setOf(ACTION_WIDGET_TOGGLE, ACTION_WIDGET_NEXT, ACTION_WIDGET_PREVIOUS)
+
+        private fun mediaItemToSong(item: MediaItem) = Song(
+            id = item.mediaId,
+            title = item.mediaMetadata.title?.toString().orEmpty(),
+            artist = item.mediaMetadata.artist?.toString().orEmpty(),
+            album = item.mediaMetadata.albumTitle?.toString().orEmpty(),
+            imageUrl = item.mediaMetadata.artworkUri?.toString().orEmpty(),
+            streamUrl = item.localConfiguration?.uri?.toString().orEmpty()
+        )
+
         fun songToMediaItem(song: Song): MediaItem {
             return MediaItem.Builder()
                 .setMediaId(song.id)

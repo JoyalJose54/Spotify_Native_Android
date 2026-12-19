@@ -78,6 +78,7 @@ fun MainScreen(
     var activeAlbum by remember { mutableStateOf<Triple<String, String, String>?>(null) } // (id, title, img)
     var isTopSongsOpen by remember { mutableStateOf(false) }
     var isTopArtistsOpen by remember { mutableStateOf(false) }
+    var isWrappedOpen by remember { mutableStateOf(false) }
     var isSmartIngestionOpen by remember { mutableStateOf(false) }
     var addSongsForPlaylist by remember { mutableStateOf<Pair<String, List<String>>?>(null) } // (playlistId, existingIds)
     var editPlaylistForPlaylist by remember { mutableStateOf<Pair<String, List<Song>>?>(null) } // (playlistId, songs)
@@ -271,6 +272,7 @@ fun MainScreen(
                                 onPlaylistClick = openPlaylist,
                                 onSongClick = onHomeSongClick,
                                 onNavigateToTopSongs = { isTopSongsOpen = true },
+                                onOpenWrapped = { isWrappedOpen = true },
                                 onNavigateToTopArtists = { isTopArtistsOpen = true }
                             )
                             MainTab.SEARCH -> SearchScreen(
@@ -417,6 +419,15 @@ fun MainScreen(
                         }
                     )
                 }
+            )
+        }
+
+        // Wrapped story, over the player and navigation bar
+        if (isWrappedOpen) {
+            WrappedScreen(
+                repository = repository,
+                userName = userName,
+                onClose = { isWrappedOpen = false }
             )
         }
 

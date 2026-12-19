@@ -31,6 +31,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Devices
+import androidx.compose.material.icons.filled.Equalizer
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.MoreVert
@@ -88,6 +89,8 @@ import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.collectAsState
 import kotlinx.coroutines.launch
+import com.example.spotify_clone.playback.audio.EqualizerManager
+import com.example.spotify_clone.ui.components.EqualizerSheet
 import com.example.spotify_clone.ui.theme.SpotifyColors
 import com.example.spotify_clone.ui.theme.SpotifyMixFontFamily
 import com.example.spotify_clone.ui.theme.rememberPaletteColors
@@ -122,6 +125,8 @@ fun NowPlayingScreen(
     var showTrackOptionsSheet by remember { mutableStateOf(false) }
     var showSaveInPlaylistSheet by remember { mutableStateOf(false) }
     var showSleepTimerSheet by remember { mutableStateOf(false) }
+    var showEqualizerSheet by remember { mutableStateOf(false) }
+    val equalizerSettings by EqualizerManager.settings.collectAsState()
 
     val activeSleepTimerOption by (playerConnection?.activeSleepTimerOption?.collectAsState()
         ?: remember { mutableStateOf(null) })
@@ -571,6 +576,15 @@ fun NowPlayingScreen(
                     horizontalArrangement = Arrangement.spacedBy(24.dp)
                 ) {
                     Icon(
+                        imageVector = Icons.Default.Equalizer,
+                        contentDescription = "Equalizer",
+                        tint = if (equalizerSettings.enabled) SpotifyColors.green else Color.White,
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clickable { showEqualizerSheet = true }
+                    )
+
+                    Icon(
                         imageVector = Icons.Default.Share,
                         contentDescription = "Share",
                         tint = Color.White,
@@ -646,6 +660,10 @@ fun NowPlayingScreen(
             repository = repository,
             onDismiss = { showSaveInPlaylistSheet = false }
         )
+    }
+
+    if (showEqualizerSheet) {
+        EqualizerSheet(onDismiss = { showEqualizerSheet = false })
     }
 
     if (showSleepTimerSheet) {

@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
 import java.util.concurrent.Executors
 
 data class TopArtistEntry(
@@ -35,6 +36,16 @@ data class TopArtistEntry(
     val totalPlays: Int,
     val songs: List<Song>,
     val imageUrl: String
+)
+
+data class WrappedStats(
+    val totalPlays: Long,
+    val songCount: Int,
+    /** Total length of every counted play, assuming each was heard to the end. */
+    val minutes: Long,
+    val topSongs: List<Pair<Song, Int>>,
+    val topArtists: List<Pair<String, Int>>,
+    val topArtistImageUrl: String
 )
 
 class FirebaseRepository(private val context: Context) {
@@ -299,6 +310,37 @@ class FirebaseRepository(private val context: Context) {
             }
         awaitClose { listener.remove() }
     }.flowOn(Dispatchers.IO)
+
+    /** Everything Wrapped shows, worked out from all of the user's play counts. */
+    suspend fun fetchWrappedStats(): Result<WrappedStats> = runCatching {
+        val uid = auth.currentUser?.uid ?: error("Not signed in")
+        val snapshot = firestore.collection("users").document(uid).collection("playCounts").get().await()
+        // Offline with nothing saved looks the same as never having played a song
+        if (snapshot.isEmpty && snapshot.metadata.isFromCache) error("Offline")
+        val counts = snapshot.documents
+            .associate { it.id to ((it.get("count") as? Number)?.toInt() ?: 0) }
+            .filterValues { it > 0 }
+        withContext(Dispatchers.Default) {
+            val plays = resolveTrackIds(counts.keys.toList())
+                .map { it to counts.getValue(it.id) }
+                .sortedByDescending { it.second }
+            if (plays.isEmpty() && counts.isNotEmpty()) error("Could not load the played songs")
+            val byArtist = plays
+                .filter { (song, _) -> song.artist.isNotEmpty() && song.artist != "Unknown Artist" }
+                .groupBy { (song, _) -> song.artist }
+                .entries
+                .sortedByDescending { (_, songs) -> songs.sumOf { it.second } }
+            WrappedStats(
+                totalPlays = plays.sumOf { it.second.toLong() },
+                songCount = plays.size,
+                minutes = plays.sumOf { (song, count) -> song.durationMs * count } / 60_000,
+                topSongs = plays.take(5),
+                topArtists = byArtist.take(5).map { (artist, songs) -> artist to songs.sumOf { it.second } },
+                topArtistImageUrl = byArtist.firstOrNull()?.value
+                    ?.firstOrNull { (song, _) -> song.imageUrl.isNotEmpty() }?.first?.imageUrl.orEmpty()
+            )
+        }
+    }
 
     /**
      * Liked songs set
