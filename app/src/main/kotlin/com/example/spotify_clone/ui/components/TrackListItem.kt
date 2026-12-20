@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowCircleDown
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material3.Checkbox
@@ -56,7 +57,8 @@ fun TrackListItem(
     isSelected: Boolean = false,
     onSelectedChange: ((Boolean) -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
-    trailingContent: (@Composable () -> Unit)? = null
+    trailingContent: (@Composable () -> Unit)? = null,
+    isDownloaded: Boolean = false
 ) {
     val context = LocalContext.current
     // Falls back to the original cover if the small version can't be loaded
@@ -158,15 +160,26 @@ fun TrackListItem(
                 )
 
                 val subtitle = if (song.artist.isNotEmpty()) song.artist else "Unknown Artist"
-                Text(
-                    text = subtitle,
-                    fontFamily = SpotifyMixFontFamily,
-                    fontWeight = FontWeight.Normal,
-                    fontSize = 13.sp,
-                    color = SpotifyColors.lightGrey,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (isDownloaded) {
+                        Icon(
+                            imageVector = Icons.Default.ArrowCircleDown,
+                            contentDescription = "Downloaded",
+                            tint = SpotifyColors.green,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                    }
+                    Text(
+                        text = subtitle,
+                        fontFamily = SpotifyMixFontFamily,
+                        fontWeight = FontWeight.Normal,
+                        fontSize = 13.sp,
+                        color = SpotifyColors.lightGrey,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
 

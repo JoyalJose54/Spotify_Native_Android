@@ -24,19 +24,23 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.foundation.lazy.items
+import com.example.spotify_clone.utils.shareSong
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Devices
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.Equalizer
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.RepeatOne
 import androidx.media3.common.Player
@@ -122,6 +126,9 @@ fun NowPlayingScreen(
 ) {
     val palette = rememberPaletteColors(song.imageUrl)
     val coroutineScope = rememberCoroutineScope()
+    val context = LocalContext.current
+    var showLyrics by remember { mutableStateOf(false) }
+    val upcoming by (playerConnection?.upcoming?.collectAsState() ?: remember { mutableStateOf(emptyList()) })
     var showTrackOptionsSheet by remember { mutableStateOf(false) }
     var showSaveInPlaylistSheet by remember { mutableStateOf(false) }
     var showSleepTimerSheet by remember { mutableStateOf(false) }
@@ -145,7 +152,9 @@ fun NowPlayingScreen(
         if (queue.isEmpty()) listOf(song) else queue
     }
     val effectiveIndex = remember(effectiveQueue, queueIndex, song.id) {
-        val found = effectiveQueue.indexOfFirst { it.id == song.id }
+        // The same song can be in the queue twice, so trust the player's position first
+        val found = if (effectiveQueue.getOrNull(queueIndex)?.id == song.id) queueIndex
+        else effectiveQueue.indexOfFirst { it.id == song.id }
         if (found >= 0) found
         else queueIndex.coerceIn(0, (effectiveQueue.size - 1).coerceAtLeast(0))
     }
@@ -278,7 +287,7 @@ fun NowPlayingScreen(
                         .aspectRatio(1f),
                     contentPadding = PaddingValues(horizontal = 28.dp),
                     pageSpacing = 16.dp,
-                    key = { page -> effectiveQueue.getOrNull(page)?.id ?: page }
+                    key = { page -> "${effectiveQueue.getOrNull(page)?.id}_$page" }
                 ) { page ->
                     val pageSong = effectiveQueue.getOrNull(page) ?: song
                     val pageOffset = ((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction).absoluteValue
@@ -374,29 +383,41 @@ fun NowPlayingScreen(
             Spacer(modifier = Modifier.weight(0.7f))
 
             // ── SONG INFO ─────────────────────────────────────────────────────
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.Start
-            ) {
-                Text(
-                    text = song.title,
-                    fontFamily = SpotifyMixFontFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 22.sp,
-                    color = Color.White,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = if (song.artist.isNotEmpty()) song.artist else "Unknown Artist",
-                    fontFamily = SpotifyMixFontFamily,
-                    fontWeight = FontWeight.Normal,
-                    fontSize = 14.sp,
-                    color = Color.White.copy(alpha = 0.7f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    horizontalAlignment = Alignment.Start
+                ) {
+                    Text(
+                        text = song.title,
+                        fontFamily = SpotifyMixFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 22.sp,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = if (song.artist.isNotEmpty()) song.artist else "Unknown Artist",
+                        fontFamily = SpotifyMixFontFamily,
+                        fontWeight = FontWeight.Normal,
+                        fontSize = 14.sp,
+                        color = Color.White.copy(alpha = 0.7f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (repository != null) {
+                    IconButton(onClick = { coroutineScope.launch { repository.toggleLikeSong(song.id, isLiked) } }) {
+                        Icon(
+                            imageVector = if (isLiked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                            contentDescription = if (isLiked) "Remove from Liked Songs" else "Save to Liked Songs",
+                            tint = if (isLiked) SpotifyColors.green else Color.White,
+                            modifier = Modifier.size(28.dp)
+                        )
+                    }
+                }
             }
 
             Spacer(modifier = Modifier.height(16.dp))
@@ -454,22 +475,18 @@ fun NowPlayingScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Repeat / Loop with green indicator dot & RepeatOne support
-                val isRepeatActive = (currentRepeatMode != Player.REPEAT_MODE_OFF)
-                val isRepeatOne = (currentRepeatMode == Player.REPEAT_MODE_ONE)
+                // Shuffle with the same green dot as repeat
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.clickable {
-                        onRepeatClick?.invoke() ?: playerConnection?.toggleRepeatMode()
-                    }
+                    modifier = Modifier.clickable(onClick = onShuffleClick)
                 ) {
                     Icon(
-                        imageVector = if (isRepeatOne) Icons.Default.RepeatOne else Icons.Default.Repeat,
-                        contentDescription = "Repeat",
-                        tint = if (isRepeatActive) SpotifyColors.green else Color.White,
+                        imageVector = Icons.Default.Shuffle,
+                        contentDescription = if (isShuffle) "Shuffle on" else "Shuffle off",
+                        tint = if (isShuffle) SpotifyColors.green else Color.White,
                         modifier = Modifier.size(28.dp)
                     )
-                    if (isRepeatActive) {
+                    if (isShuffle) {
                         Spacer(modifier = Modifier.height(2.dp))
                         Box(
                             modifier = Modifier
@@ -528,19 +545,22 @@ fun NowPlayingScreen(
                     )
                 }
 
-                // Sleep Timer with indicator
-                val isTimerActive = (activeSleepTimerOption != null)
+                // Repeat / Loop with green indicator dot & RepeatOne support
+                val isRepeatActive = (currentRepeatMode != Player.REPEAT_MODE_OFF)
+                val isRepeatOne = (currentRepeatMode == Player.REPEAT_MODE_ONE)
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.clickable { showSleepTimerSheet = true }
+                    modifier = Modifier.clickable {
+                        onRepeatClick?.invoke() ?: playerConnection?.toggleRepeatMode()
+                    }
                 ) {
                     Icon(
-                        imageVector = Icons.Default.Timer,
-                        contentDescription = "Sleep timer",
-                        tint = if (isTimerActive) SpotifyColors.green else Color.White,
+                        imageVector = if (isRepeatOne) Icons.Default.RepeatOne else Icons.Default.Repeat,
+                        contentDescription = "Repeat",
+                        tint = if (isRepeatActive) SpotifyColors.green else Color.White,
                         modifier = Modifier.size(28.dp)
                     )
-                    if (isTimerActive) {
+                    if (isRepeatActive) {
                         Spacer(modifier = Modifier.height(2.dp))
                         Box(
                             modifier = Modifier
@@ -565,16 +585,27 @@ fun NowPlayingScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(
-                    imageVector = Icons.Default.Devices,
-                    contentDescription = "Devices",
-                    tint = Color.White.copy(alpha = 0.3f),
-                    modifier = Modifier.size(24.dp)
+                    imageVector = Icons.Default.Lyrics,
+                    contentDescription = "Lyrics",
+                    tint = Color.White,
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clickable { showLyrics = true }
                 )
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(24.dp)
                 ) {
+                    Icon(
+                        imageVector = Icons.Default.Timer,
+                        contentDescription = "Sleep timer",
+                        tint = if (activeSleepTimerOption != null) SpotifyColors.green else Color.White,
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clickable { showSleepTimerSheet = true }
+                    )
+
                     Icon(
                         imageVector = Icons.Default.Equalizer,
                         contentDescription = "Equalizer",
@@ -590,7 +621,7 @@ fun NowPlayingScreen(
                         tint = Color.White,
                         modifier = Modifier
                             .size(24.dp)
-                            .clickable { /* share */ }
+                            .clickable { shareSong(context, song) }
                     )
 
                     Icon(
@@ -628,19 +659,50 @@ fun NowPlayingScreen(
                 )
 
                 LazyColumn(modifier = Modifier.fillMaxWidth()) {
-                    itemsIndexed(queue, key = { index, s -> "${s.id}_$index" }) { index, s ->
+                    item(key = "current") {
+                        TrackListItem(song = song, isPlaying = true, onClick = { isQueueSheetVisible = false })
+                    }
+                    items(upcoming, key = { "${it.song.id}_${it.index}" }) { entry ->
                         TrackListItem(
-                            song = s,
-                            isPlaying = index == queueIndex,
+                            song = entry.song,
+                            isPlaying = false,
                             onClick = {
-                                onQueueItemClick(index)
+                                onQueueItemClick(entry.index)
                                 isQueueSheetVisible = false
-                            }
+                            },
+                            trailingContent = if (entry.isQueuedByUser) {
+                                {
+                                    IconButton(
+                                        onClick = { playerConnection?.removeFromQueue(entry.index) },
+                                        modifier = Modifier.size(36.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Close,
+                                            contentDescription = "Remove from queue",
+                                            tint = SpotifyColors.lightGrey,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+                            } else null
                         )
                     }
                 }
             }
         }
+    }
+
+    if (showLyrics) {
+        LyricsScreen(
+            song = song,
+            durationMs = durationMs,
+            positionMs = positionMs,
+            isPlaying = isPlaying,
+            backgroundColor = palette.bgColorDark,
+            onPlayPauseClick = onPlayPauseClick,
+            onSeek = onSeek,
+            onClose = { showLyrics = false }
+        )
     }
 
     if (showTrackOptionsSheet && repository != null) {
@@ -650,7 +712,8 @@ fun NowPlayingScreen(
             repository = repository,
             onDismiss = { showTrackOptionsSheet = false },
             onAddToPlaylist = { showSaveInPlaylistSheet = true },
-            onNavigateToAlbum = onNavigateToAlbum
+            onNavigateToAlbum = onNavigateToAlbum,
+            playerConnection = playerConnection
         )
     }
 

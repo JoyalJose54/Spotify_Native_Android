@@ -63,13 +63,15 @@ import com.example.spotify_clone.data.models.Song
 import com.example.spotify_clone.ui.components.PlaylistCollage
 import com.example.spotify_clone.ui.components.CreateOptionsSheet
 import com.example.spotify_clone.ui.theme.SpotifyColors
+import com.example.spotify_clone.utils.songCount
 import com.example.spotify_clone.ui.theme.SpotifyMixFontFamily
 
 @Composable
 fun LibraryScreen(
     playlists: List<Playlist>,
-    totalSongCount: Int,
     allSongs: List<Song>,
+    likedSongs: List<Song>,
+    downloadedSongs: List<Song>,
     onPlaylistClick: (Playlist) -> Unit,
     onCreatePlaylist: (String) -> Unit,
     onReorderPlaylists: (List<String>) -> Unit = {},
@@ -89,6 +91,13 @@ fun LibraryScreen(
     val itemHeightPx = with(density) { 76.dp.toPx() }
 
     val filters = listOf("Playlists", "Artists", "Albums")
+    val pinned = remember(allSongs, likedSongs, downloadedSongs) {
+        listOf(
+            Playlist(id = Playlist.ALL_SONGS_ID, name = "All Songs", tracks = allSongs),
+            Playlist(id = Playlist.LIKED_SONGS_ID, name = "Liked Songs", tracks = likedSongs),
+            Playlist(id = Playlist.DOWNLOADS_ID, name = "Downloads", tracks = downloadedSongs)
+        )
+    }
 
     Column(
         modifier = modifier
@@ -210,18 +219,11 @@ fun LibraryScreen(
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                // Pinned Item: All Songs
-                item {
-                    val allSongsPl = Playlist(
-                        id = "all_songs",
-                        name = "All Songs",
-                        description = "$totalSongCount songs in your library",
-                        tracks = allSongs
-                    )
+                items(pinned, key = { "grid_${it.id}" }) { pl ->
                     PlaylistGridCard(
-                        playlist = allSongsPl,
-                        currentTracks = allSongs.take(4),
-                        onClick = { onPlaylistClick(allSongsPl) }
+                        playlist = pl,
+                        currentTracks = pl.tracks.take(4),
+                        onClick = { onPlaylistClick(pl) }
                     )
                 }
 
@@ -234,26 +236,17 @@ fun LibraryScreen(
             }
         } else {
             LazyColumn(modifier = Modifier.fillMaxSize()) {
-                // Pinned Item: All Songs / Liked Songs
-                item {
-                    val allSongsPl = Playlist(
-                        id = "all_songs",
-                        name = "All Songs",
-                        description = "$totalSongCount songs in your library",
-                        tracks = allSongs
-                    )
+                items(pinned, key = { it.id }) { pl ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable {
-                                onPlaylistClick(allSongsPl)
-                            }
+                            .clickable { onPlaylistClick(pl) }
                             .padding(horizontal = 16.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         PlaylistCollage(
-                            playlist = allSongsPl,
-                            currentTracks = allSongs.take(4),
+                            playlist = pl,
+                            currentTracks = pl.tracks.take(4),
                             size = 64.dp,
                             cornerRadius = 4.dp
                         )
@@ -262,7 +255,7 @@ fun LibraryScreen(
 
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "All Songs",
+                                text = pl.name,
                                 fontFamily = SpotifyMixFontFamily,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 16.sp,
@@ -270,7 +263,7 @@ fun LibraryScreen(
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                text = "Pinned • Playlist • $totalSongCount songs",
+                                text = "Pinned • Playlist • ${songCount(pl.tracks.size)}",
                                 fontFamily = SpotifyMixFontFamily,
                                 fontSize = 13.sp,
                                 color = SpotifyColors.lightGrey
@@ -370,7 +363,7 @@ fun LibraryScreen(
                                 Spacer(modifier = Modifier.height(4.dp))
                                 val curator = if (pl.owner.isNotEmpty()) pl.owner else "User"
                                 Text(
-                                    text = "Playlist • $curator • ${pl.trackCount} songs",
+                                    text = "Playlist • $curator • ${songCount(pl.trackCount)}",
                                     fontFamily = SpotifyMixFontFamily,
                                     fontSize = 13.sp,
                                     color = SpotifyColors.lightGrey,
@@ -487,8 +480,8 @@ fun PlaylistGridCard(
 
         Spacer(modifier = Modifier.height(2.dp))
 
-        val sub = if (playlist.id == "all_songs") "Pinned • Playlist"
-        else "Playlist • ${playlist.trackCount} songs"
+        val sub = if (playlist.isBuiltIn) "Pinned • ${songCount(playlist.tracks.size)}"
+        else "Playlist • ${songCount(playlist.trackCount)}"
 
         Text(
             text = sub,

@@ -12,11 +12,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.filled.ArrowCircleDown
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -30,6 +34,26 @@ import com.example.spotify_clone.data.models.Song
 import com.example.spotify_clone.ui.theme.SpotifyColors
 
 @Composable
+private fun BuiltInCover(playlist: Playlist, size: Dp, cornerRadius: Dp, modifier: Modifier) {
+    val isLiked = playlist.id == Playlist.LIKED_SONGS_ID
+    val colors = if (isLiked) listOf(Color(0xFF4A1FB8), Color(0xFF8E8EE5), Color(0xFFC4EAD9))
+    else listOf(Color(0xFF0B5D2A), Color(0xFF1ED760))
+    Box(
+        modifier = (if (size.isSpecified) modifier.size(size) else modifier.fillMaxWidth().aspectRatio(1f))
+            .clip(RoundedCornerShape(cornerRadius))
+            .background(Brush.linearGradient(colors)),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = if (isLiked) Icons.Default.Favorite else Icons.Default.ArrowCircleDown,
+            contentDescription = playlist.name,
+            tint = Color.White,
+            modifier = Modifier.fillMaxSize(0.45f)
+        )
+    }
+}
+
+@Composable
 fun PlaylistCollage(
     playlist: Playlist,
     currentTracks: List<Song> = emptyList(),
@@ -37,6 +61,10 @@ fun PlaylistCollage(
     modifier: Modifier = Modifier,
     cornerRadius: Dp = 4.dp
 ) {
+    if (playlist.id == Playlist.LIKED_SONGS_ID || playlist.id == Playlist.DOWNLOADS_ID) {
+        BuiltInCover(playlist, size, cornerRadius, modifier)
+        return
+    }
     val context = LocalContext.current
     val tracks = if (currentTracks.isNotEmpty()) currentTracks else playlist.tracks
     val selectedUrls = androidx.compose.runtime.remember(playlist.imageUrl, tracks) {

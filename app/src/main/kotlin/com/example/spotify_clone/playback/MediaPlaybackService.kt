@@ -4,6 +4,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Bundle
 import android.util.Log
 import android.view.KeyEvent
 import androidx.annotation.OptIn
@@ -89,7 +90,7 @@ class MediaPlaybackService : MediaSessionService() {
             .setUpstreamDataSourceFactory(upstreamFactory)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
 
-        val mediaSourceFactory = DefaultMediaSourceFactory(cacheDataSourceFactory)
+        val mediaSourceFactory = DefaultMediaSourceFactory(DownloadsFirstDataSource.Factory(cacheDataSourceFactory))
 
         // 2. Aggressive Pre-buffering:
         // Rapidly downloads ahead (up to 5 min / entire track) and retains 60s back-buffer for 0ms seeking
@@ -122,7 +123,17 @@ class MediaPlaybackService : MediaSessionService() {
 
         EqualizerManager.init(this)
         EqualizerManager.attach(player.audioSessionId)
+        player.addListener(PlayHistoryRecorder(player, serviceScope))
         player.addListener(object : Player.Listener {
+            override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
+                if (shuffleModeEnabled) shuffleFromCurrentSong()
+            }
+
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                val isNewQueue = reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED
+                if (isNewQueue && player.shuffleModeEnabled) shuffleFromCurrentSong()
+            }
+
             override fun onAudioSessionIdChanged(audioSessionId: Int) {
                 EqualizerManager.attach(audioSessionId)
             }
@@ -207,6 +218,18 @@ class MediaPlaybackService : MediaSessionService() {
         if (player.playbackState == Player.STATE_IDLE) player.prepare()
         if (player.playbackState == Player.STATE_ENDED) player.seekToDefaultPosition()
         player.play()
+    }
+
+    /**
+     * Puts the current song first, otherwise the songs shuffled before it would never be played.
+     * Songs the user added to the queue stay right behind it.
+     */
+    private fun shuffleFromCurrentSong() {
+        val count = player.mediaItemCount
+        if (count == 0) return
+        val current = player.currentMediaItemIndex
+        val first = current..lastQueuedIndex(player)
+        player.setShuffleOrder(QueueShuffleOrder((first + (0 until count).filter { it !in first }.shuffled()).toIntArray()))
     }
 
     private fun updateWidget(isPlaying: Boolean) {
@@ -301,25 +324,40 @@ class MediaPlaybackService : MediaSessionService() {
         const val ACTION_WIDGET_PREVIOUS = "com.example.spotify_clone.widget.PREVIOUS"
         private val WIDGET_ACTIONS = setOf(ACTION_WIDGET_TOGGLE, ACTION_WIDGET_NEXT, ACTION_WIDGET_PREVIOUS)
 
-        private fun mediaItemToSong(item: MediaItem) = Song(
+        private const val EXTRA_QUEUED = "queued_by_user"
+
+        fun isQueuedByUser(item: MediaItem) = item.mediaMetadata.extras?.getBoolean(EXTRA_QUEUED) == true
+
+        /** The last of the songs the user queued behind the current one, or the current one if there are none. */
+        fun lastQueuedIndex(player: Player): Int {
+            var index = player.currentMediaItemIndex
+            while (index + 1 < player.mediaItemCount && isQueuedByUser(player.getMediaItemAt(index + 1))) index++
+            return index
+        }
+
+        fun mediaItemToSong(item: MediaItem) = Song(
             id = item.mediaId,
             title = item.mediaMetadata.title?.toString().orEmpty(),
             artist = item.mediaMetadata.artist?.toString().orEmpty(),
             album = item.mediaMetadata.albumTitle?.toString().orEmpty(),
             imageUrl = item.mediaMetadata.artworkUri?.toString().orEmpty(),
-            streamUrl = item.localConfiguration?.uri?.toString().orEmpty()
+            // The app's side of the connection only receives the request metadata
+            streamUrl = (item.localConfiguration?.uri ?: item.requestMetadata.mediaUri)?.toString().orEmpty()
         )
 
-        fun songToMediaItem(song: Song): MediaItem {
+        fun songToMediaItem(song: Song, queuedByUser: Boolean = false): MediaItem {
+            val uri = Uri.parse(song.streamUrl)
             return MediaItem.Builder()
                 .setMediaId(song.id)
-                .setUri(Uri.parse(song.streamUrl))
+                .setUri(uri)
+                .setRequestMetadata(MediaItem.RequestMetadata.Builder().setMediaUri(uri).build())
                 .setMediaMetadata(
                     MediaMetadata.Builder()
                         .setTitle(song.title)
                         .setArtist(song.artist)
                         .setAlbumTitle(song.album)
                         .setArtworkUri(if (song.imageUrl.isNotEmpty()) Uri.parse(song.imageUrl) else null)
+                        .setExtras(if (queuedByUser) Bundle().apply { putBoolean(EXTRA_QUEUED, true) } else null)
                         .build()
                 )
                 .build()

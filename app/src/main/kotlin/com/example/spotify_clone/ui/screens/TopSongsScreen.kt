@@ -276,7 +276,8 @@ fun TopSongsScreen(
                 currentPlaylistId = null,
                 repository = repository,
                 onDismiss = { selectedTrackForOptions = null },
-                onAddToPlaylist = { selectedTrackForPlaylistSave = song }
+                onAddToPlaylist = { selectedTrackForPlaylistSave = song },
+                playerConnection = playerConnection
             )
         }
 

@@ -69,6 +69,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -76,6 +80,10 @@ import androidx.compose.ui.unit.sp
 import com.example.spotify_clone.data.models.Playlist
 import com.example.spotify_clone.data.models.Song
 import com.example.spotify_clone.data.remote.FirebaseRepository
+import com.example.spotify_clone.data.downloads.Downloads
+import com.example.spotify_clone.playback.PlayerConnection
+import com.example.spotify_clone.utils.sharePlaylist
+import com.example.spotify_clone.ui.components.DownloadDialog
 import com.example.spotify_clone.ui.components.DuplicateResolverSheet
 import com.example.spotify_clone.ui.components.UnreferencedSongsSheet
 import com.example.spotify_clone.ui.components.MultiCopyMoveSheet
@@ -87,6 +95,7 @@ import com.example.spotify_clone.ui.components.SortSheet
 import com.example.spotify_clone.ui.components.TrackListItem
 import com.example.spotify_clone.ui.components.TrackOptionsSheet
 import com.example.spotify_clone.ui.theme.SpotifyColors
+import com.example.spotify_clone.utils.songCount
 import com.example.spotify_clone.ui.theme.SpotifyMixFontFamily
 import com.example.spotify_clone.ui.theme.rememberPaletteColors
 import kotlinx.coroutines.flow.Flow
@@ -100,12 +109,19 @@ fun PlaylistDetailScreen(
     repository: FirebaseRepository,
     onBackClick: () -> Unit,
     onSongClick: (song: Song, queue: List<Song>) -> Unit,
+    isShuffle: Boolean,
+    onShuffleClick: () -> Unit,
+    playerConnection: PlayerConnection,
     onNavigateToAddSongs: ((playlistId: String, existingIds: List<String>) -> Unit)? = null,
     onNavigateToEditPlaylist: ((playlistId: String, songs: List<Song>) -> Unit)? = null,
     onNavigateToAlbum: ((albumId: String, title: String, imageUrl: String) -> Unit)? = null,
     onPlaylistDeleted: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    val downloadedIds by Downloads.downloadedIds.collectAsState()
+    val downloadingIds by Downloads.activeIds.collectAsState()
+    var showDownloadDialog by remember { mutableStateOf(false) }
     val coroutineScope = rememberCoroutineScope()
     val liveSongs by playlistSongsFlow.collectAsState(initial = playlist.tracks)
     var searchQuery by remember { mutableStateOf("") }
@@ -209,7 +225,9 @@ fun PlaylistDetailScreen(
             PlaylistSortOrder.ARTIST -> result.sortedBy { it.artist.lowercase() }
             PlaylistSortOrder.ALBUM -> result.sortedBy { it.album.lowercase() }
             PlaylistSortOrder.RECENTLY_ADDED -> {
-                if (playlist.id == "all_songs") {
+                if (playlist.id == Playlist.LIKED_SONGS_ID) {
+                    result // Already newest like first
+                } else if (playlist.isBuiltIn) {
                     result.sortedWith { a, b ->
                         val timeA = a.createdAt?.time ?: 0L
                         val timeB = b.createdAt?.time ?: 0L
@@ -391,7 +409,7 @@ fun PlaylistDetailScreen(
                     )
                     Spacer(modifier = Modifier.width(5.dp))
                     Text(
-                        text = "${liveSongs.size} songs • ${formatTotalDuration(liveSongs)}",
+                        text = "${songCount(liveSongs.size)} • ${formatTotalDuration(liveSongs)}",
                         fontFamily = SpotifyMixFontFamily,
                         fontSize = 13.sp,
                         color = SpotifyColors.lightGrey
@@ -404,31 +422,64 @@ fun PlaylistDetailScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp),
+                        .padding(start = 8.dp, end = 16.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.ArrowCircleDown,
-                        contentDescription = "Download",
-                        tint = SpotifyColors.lightGrey,
-                        modifier = Modifier.size(26.dp)
-                    )
-                    Spacer(modifier = Modifier.width(16.dp))
+                    val waiting = remember(liveSongs, downloadingIds) { liveSongs.count { it.id in downloadingIds } }
+                    val isAllDownloaded = remember(liveSongs, downloadedIds) {
+                        liveSongs.isNotEmpty() && liveSongs.all { it.id in downloadedIds }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable(enabled = liveSongs.isNotEmpty()) { showDownloadDialog = true }
+                            .padding(8.dp)
+                            .size(26.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (waiting > 0) {
+                            CircularProgressIndicator(
+                                progress = { 1f - waiting.toFloat() / liveSongs.size },
+                                color = SpotifyColors.green,
+                                trackColor = Color(0xFF444444),
+                                strokeWidth = 2.5.dp,
+                                modifier = Modifier.semantics { contentDescription = "Downloading" }
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.ArrowCircleDown,
+                                contentDescription = if (isAllDownloaded) "Downloaded" else "Download",
+                                tint = if (isAllDownloaded) SpotifyColors.green else SpotifyColors.lightGrey,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.width(4.dp))
                     Icon(
                         imageVector = Icons.Default.Share,
                         contentDescription = "Share",
                         tint = SpotifyColors.lightGrey,
-                        modifier = Modifier.size(22.dp)
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable(enabled = liveSongs.isNotEmpty()) {
+                                sharePlaylist(context, playlist.name, liveSongs)
+                            }
+                            .padding(8.dp)
+                            .size(22.dp)
                     )
 
                     Spacer(modifier = Modifier.weight(1f))
                     Icon(
                         imageVector = Icons.Default.Shuffle,
-                        contentDescription = "Shuffle",
-                        tint = SpotifyColors.lightGrey,
-                        modifier = Modifier.size(26.dp)
+                        contentDescription = if (isShuffle) "Shuffle on" else "Shuffle off",
+                        tint = if (isShuffle) SpotifyColors.green else SpotifyColors.lightGrey,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable(onClick = onShuffleClick)
+                            .padding(8.dp)
+                            .size(26.dp)
                     )
-                    Spacer(modifier = Modifier.width(16.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
                     Box(
                         modifier = Modifier
                             .size(52.dp)
@@ -436,7 +487,8 @@ fun PlaylistDetailScreen(
                             .background(SpotifyColors.green)
                             .clickable {
                                 if (displaySongs.isNotEmpty()) {
-                                    onSongClick(displaySongs.first(), displaySongs)
+                                    val first = if (isShuffle) displaySongs.random() else displaySongs.first()
+                                    onSongClick(first, displaySongs)
                                 }
                             },
                         contentAlignment = Alignment.Center
@@ -474,7 +526,7 @@ fun PlaylistDetailScreen(
                             contentColor = SpotifyColors.green,
                             onClick = { showUnreferencedSongsSheet = true }
                         )
-                    } else {
+                    } else if (!playlist.isBuiltIn) {
                         PillButton(
                             icon = Icons.Default.Add,
                             label = "Add",
@@ -500,6 +552,22 @@ fun PlaylistDetailScreen(
                 Spacer(modifier = Modifier.height(14.dp))
             }
 
+            if (liveSongs.isEmpty() && playlist.isBuiltIn) {
+                item {
+                    Text(
+                        text = when (playlist.id) {
+                            Playlist.LIKED_SONGS_ID -> "Songs you like will appear here. Tap the heart on any song."
+                            Playlist.DOWNLOADS_ID -> "Songs you download will appear here, and play without internet."
+                            else -> "No songs yet"
+                        },
+                        fontFamily = SpotifyMixFontFamily,
+                        fontSize = 14.sp,
+                        color = SpotifyColors.lightGrey,
+                        modifier = Modifier.padding(16.dp)
+                    )
+                }
+            }
+
             // Track List
             items(displaySongs, key = { it.id }, contentType = { "track" }) { song ->
                 val isSelected = selectedSongIds.contains(song.id)
@@ -508,6 +576,7 @@ fun PlaylistDetailScreen(
                     isPlaying = song.id == currentPlayingSongId,
                     onClick = { onSongClick(song, displaySongs) },
                     onOptionsClick = { selectedTrackForOptions = song },
+                    isDownloaded = song.id in downloadedIds,
                     isSelectionMode = isSelectionMode,
                     isSelected = isSelected,
                     onSelectedChange = { checked ->
@@ -515,7 +584,7 @@ fun PlaylistDetailScreen(
                         else selectedSongIds.remove(song.id)
                     },
                     onLongClick = {
-                        if (playlist.id != "all_songs") {
+                        if (!playlist.isBuiltIn) {
                             isSelectionMode = true
                             if (!selectedSongIds.contains(song.id)) {
                                 selectedSongIds.add(song.id)
@@ -572,7 +641,7 @@ fun PlaylistDetailScreen(
                 if (!showAppBarTitle) {
                     Spacer(modifier = Modifier.weight(1f))
                 }
-                if (playlist.id != "all_songs") {
+                if (!playlist.isBuiltIn) {
                     IconButton(onClick = { showNameDetailsSheet = true }) {
                         Icon(
                             imageVector = Icons.Default.MoreVert,
@@ -655,6 +724,15 @@ fun PlaylistDetailScreen(
             )
         }
 
+        if (showDownloadDialog) {
+            DownloadDialog(
+                songs = liveSongs,
+                downloadedIds = downloadedIds,
+                downloadingIds = downloadingIds,
+                onDismiss = { showDownloadDialog = false }
+            )
+        }
+
         // Name and details Sheet
         if (showNameDetailsSheet) {
             NameDetailsSheet(
@@ -676,7 +754,8 @@ fun PlaylistDetailScreen(
                 repository = repository,
                 onDismiss = { selectedTrackForOptions = null },
                 onAddToPlaylist = { selectedTrackForSave = track },
-                onNavigateToAlbum = onNavigateToAlbum
+                onNavigateToAlbum = onNavigateToAlbum,
+                playerConnection = playerConnection
             )
         }
 

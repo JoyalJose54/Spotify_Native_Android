@@ -2,6 +2,7 @@ package com.example.spotify_clone.data.remote
 
 import android.content.Context
 import android.util.Log
+import com.example.spotify_clone.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -45,6 +46,10 @@ class IngestionService(private val context: Context) {
         .connectTimeout(25, TimeUnit.SECONDS)
         .readTimeout(180, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
+        .addInterceptor { chain ->
+            // The server refuses requests without this key
+            chain.proceed(chain.request().newBuilder().header("X-Api-Key", BuildConfig.SERVER_KEY).build())
+        }
         .build()
 
     private val prefs = context.getSharedPreferences("ingestion_prefs", Context.MODE_PRIVATE)
@@ -197,7 +202,7 @@ class IngestionService(private val context: Context) {
                 if (response.isSuccessful) {
                     val resJson = runCatching { JSONObject(bodyStr) }.getOrNull()
                     val trackId = resJson?.optString("track_id", "") ?: ""
-                    val isDup = resJson?.optBoolean("duplicate", false) == true
+                    val isDup = resJson?.optString("status") == "duplicate"
                     onProgressUpdate?.invoke("Saved to library!")
                     IngestionResult(
                         success = true,
@@ -237,19 +242,50 @@ class IngestionService(private val context: Context) {
         return entries
     }
 
-    suspend fun deleteTrack(trackId: String): Boolean = withContext(Dispatchers.IO) {
+    /**
+     * Asks the server to delete a song's audio and cover files. Remembered until the server confirms,
+     * as it may be switched off right now.
+     */
+    suspend fun deleteTrackFiles(trackId: String, audioPublicId: String, coverPublicId: String) {
+        if (audioPublicId.isEmpty() && coverPublicId.isEmpty()) return
+        val deletion = JSONObject()
+            .put("track_id", trackId)
+            .put("audio_public_id", audioPublicId)
+            .put("cover_public_id", coverPublicId)
+            .toString()
+        updatePendingDeletions { it + deletion }
+        retryPendingDeletions()
+    }
+
+    /** Sends the deletions the server has not confirmed yet. */
+    suspend fun retryPendingDeletions() {
+        for (deletion in pendingDeletions()) {
+            if (!sendDeletion(deletion)) return
+            updatePendingDeletions { it - deletion }
+        }
+    }
+
+    private fun pendingDeletions(): Set<String> =
+        prefs.getStringSet("pending_deletions", emptySet()).orEmpty()
+
+    @Synchronized
+    private fun updatePendingDeletions(change: (Set<String>) -> Set<String>) {
+        prefs.edit().putStringSet("pending_deletions", change(pendingDeletions())).apply()
+    }
+
+    private suspend fun sendDeletion(json: String): Boolean = withContext(Dispatchers.IO) {
         try {
-            val json = JSONObject().put("track_id", trackId)
-            val body = json.toString().toRequestBody("application/json".toMediaType())
+            val body = json.toRequestBody("application/json".toMediaType())
             val req = Request.Builder()
                 .url("$backendUrl/delete")
+                .header("ngrok-skip-browser-warning", "true")
                 .post(body)
                 .build()
             client.newCall(req).execute().use { response ->
                 response.isSuccessful
             }
         } catch (e: Exception) {
-            Log.w("IngestionService", "deleteTrack network error: ${e.message}")
+            Log.w("IngestionService", "Delete files network error: ${e.message}")
             false
         }
     }

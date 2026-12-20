@@ -1,11 +1,15 @@
 package com.example.spotify_clone.ui.components
 
-import android.content.Context
-import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.filled.ArrowCircleDown
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteForever
@@ -22,15 +26,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import android.widget.Toast
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import com.example.spotify_clone.data.downloads.Downloads
 import com.example.spotify_clone.data.models.Song
 import com.example.spotify_clone.data.remote.FirebaseRepository
+import com.example.spotify_clone.playback.PlayerConnection
 import com.example.spotify_clone.ui.theme.SpotifyColors
 import com.example.spotify_clone.ui.theme.SpotifyMixFontFamily
+import com.example.spotify_clone.utils.shareSong
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -41,16 +49,20 @@ fun TrackOptionsSheet(
     repository: FirebaseRepository,
     onDismiss: () -> Unit,
     onAddToPlaylist: () -> Unit,
-    onNavigateToAlbum: ((String, String, String) -> Unit)? = null
+    onNavigateToAlbum: ((String, String, String) -> Unit)? = null,
+    playerConnection: PlayerConnection? = null
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
-    val likedSongIds by repository.streamLikedSongIds().collectAsState(initial = emptySet())
+    val likedSongIds by remember(repository) { repository.streamLikedSongIds() }.collectAsState(initial = emptySet())
+    val downloadedIds by Downloads.downloadedIds.collectAsState()
+    val downloadingIds by Downloads.activeIds.collectAsState()
     val isLiked = likedSongIds.contains(song.id)
     var showDeleteConfirm by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = Color(0xFF282828),
         dragHandle = {
             Box(
@@ -66,6 +78,7 @@ fun TrackOptionsSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 32.dp)
         ) {
@@ -130,6 +143,52 @@ fun TrackOptionsSheet(
                 }
             )
 
+            // Queue
+            if (playerConnection != null) {
+                TrackOptionRow(
+                    icon = Icons.AutoMirrored.Filled.PlaylistPlay,
+                    iconTint = Color.White,
+                    title = "Play next",
+                    onClick = {
+                        playerConnection.playNext(song)
+                        Toast.makeText(context, "Playing next", Toast.LENGTH_SHORT).show()
+                        onDismiss()
+                    }
+                )
+                TrackOptionRow(
+                    icon = Icons.AutoMirrored.Filled.QueueMusic,
+                    iconTint = Color.White,
+                    title = "Add to queue",
+                    onClick = {
+                        playerConnection.addToQueue(song)
+                        Toast.makeText(context, "Added to queue", Toast.LENGTH_SHORT).show()
+                        onDismiss()
+                    }
+                )
+            }
+
+            // Download
+            when (song.id) {
+                in downloadedIds -> TrackOptionRow(
+                    icon = Icons.Default.ArrowCircleDown,
+                    iconTint = SpotifyColors.green,
+                    title = "Remove download",
+                    onClick = { Downloads.remove(listOf(song.id)) }
+                )
+                in downloadingIds -> TrackOptionRow(
+                    icon = Icons.Default.Close,
+                    iconTint = Color.White,
+                    title = "Downloading… Tap to cancel",
+                    onClick = { Downloads.cancel(listOf(song.id)) }
+                )
+                else -> TrackOptionRow(
+                    icon = Icons.Default.ArrowCircleDown,
+                    iconTint = Color.White,
+                    title = "Download",
+                    onClick = { Downloads.download(listOf(song)) }
+                )
+            }
+
             // 3. Go to album (if available)
             if (song.album.isNotEmpty()) {
                 TrackOptionRow(
@@ -162,13 +221,7 @@ fun TrackOptionsSheet(
                 title = "Share",
                 onClick = {
                     onDismiss()
-                    val sendIntent = Intent().apply {
-                        action = Intent.ACTION_SEND
-                        putExtra(Intent.EXTRA_TEXT, "Listen to ${song.title} by ${song.artist} on Spotify!")
-                        type = "text/plain"
-                    }
-                    val shareIntent = Intent.createChooser(sendIntent, null)
-                    context.startActivity(shareIntent)
+                    shareSong(context, song)
                 }
             )
         }
@@ -201,7 +254,11 @@ fun TrackOptionsSheet(
                     onClick = {
                         showDeleteConfirm = false
                         coroutineScope.launch {
-                            repository.deleteTrack(song.id)
+                            try {
+                                repository.deleteTrack(song.id)
+                            } catch (e: Exception) {
+                                Toast.makeText(context, "Couldn't delete: ${e.message}", Toast.LENGTH_LONG).show()
+                            }
                             onDismiss()
                         }
                     },

@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -5,6 +7,12 @@ plugins {
     id("com.google.gms.google-services")
     id("com.google.devtools.ksp")
 }
+
+// Kept in local.properties, which is never uploaded to GitHub
+val serverKey: String = Properties().apply {
+    val file = rootProject.file("local.properties")
+    if (file.exists()) file.inputStream().use { load(it) }
+}.getProperty("server.key", "")
 
 android {
     namespace = "com.example.spotify_clone"
@@ -16,6 +24,8 @@ android {
         targetSdk = 35
         versionCode = 3
         versionName = "1.0.0"
+
+        buildConfigField("String", "SERVER_KEY", "\"$serverKey\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -47,6 +57,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 
@@ -89,6 +100,9 @@ dependencies {
     implementation("androidx.room:room-runtime:2.6.1")
     implementation("androidx.room:room-ktx:2.6.1")
     ksp("androidx.room:room-compiler:2.6.1")
+
+    // WorkManager (offline downloads keep going when the app is closed)
+    implementation("androidx.work:work-runtime-ktx:2.9.1")
 
     // Coil Image Loading
     implementation("io.coil-kt.coil3:coil-compose:3.0.4")

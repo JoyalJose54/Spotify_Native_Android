@@ -71,6 +71,14 @@ Built entirely from scratch utilizing modern Android engineering standards, it f
 * **Metadata & Cover Enhancement:** Automated pipeline query against Apple Music / Shazam for studio-master 640x640 album artwork and canonical ID3 tags.
 * **Global Access & Tunneling:** Runs seamlessly on desktop, home server, or mobile Termux with automated Cloudflare/Ngrok tunneling.
 
+### 💚 5. Everyday Listening
+* **Liked Songs:** Every liked song on one page, newest first.
+* **Queue Control:** *Play next* and *Add to queue* on any song, also with shuffle on. The queue shows the real upcoming order.
+* **Offline Downloads:** Save songs or whole playlists to the phone. Downloads continue in the background.
+* **Synced Lyrics:** Lyrics that follow the song, with tap-to-seek. Provided by [LRCLIB](https://lrclib.net), which receives the song's title and artist.
+* **Sharing:** Share a song with a YouTube link, or a playlist as a song list.
+* **Private "All Songs" Lock:** Each user picks their own password. Only a salted hash of it is stored, on the phone.
+
 ---
 
 ## 🏗️ System Architecture
@@ -227,7 +235,9 @@ The project includes an ingestion backend located in `cloud_functions/` to trans
    CLOUDINARY_API_KEY=your_api_key
    CLOUDINARY_API_SECRET=your_api_secret
    FIREBASE_CREDENTIALS_JSON=../database/firebase-key.json
+   INGEST_API_KEY=your_long_random_key
    ```
+   Put the same key in `local.properties` as `server.key=your_long_random_key`, then rebuild the app. The server refuses requests without it.
 4. **Start the Backend:**
    * **Windows Quick Start:** Double-click `run_ngrok_backend.bat` or `run_backend.bat`.
    * **Linux / macOS:** Run `./start.sh` or `python main.py`.

@@ -86,6 +86,10 @@ fun MainScreen(
     // Keep one Firestore listener per stream instead of reconnecting on every recomposition
     val userId = repository.currentUserId
     val allSongs by repository.streamAllSongs().collectAsState(initial = emptyList())
+    val likedSongs by remember(repository, userId) { repository.streamLikedSongs() }
+        .collectAsState(initial = emptyList())
+    val downloadedSongs by remember(repository) { repository.streamDownloadedSongs() }
+        .collectAsState(initial = emptyList())
     val rawPlaylists by remember(repository, userId) { repository.streamPlaylists() }
         .collectAsState(initial = emptyList())
     val playlistOrder by remember(repository, userId) { repository.streamPlaylistOrder() }
@@ -212,11 +216,10 @@ fun MainScreen(
                             currentPlayingSongId = currentSong?.id,
                             repository = repository,
                             onBackClick = { selectedPlaylist = null },
+                            isShuffle = isShuffle,
+                            onShuffleClick = { playerConnection.toggleShuffle() },
+                            playerConnection = playerConnection,
                             onSongClick = { song, playlistQueue ->
-                                scope.launch {
-                                    repository.incrementPlayCount(song.id)
-                                    repository.recordRecentlyPlayed(song.id)
-                                }
                                 playerConnection.playSong(
                                     song = song,
                                     queue = playlistQueue,
@@ -248,10 +251,6 @@ fun MainScreen(
 
                         val onHomeSongClick: (Song, List<Song>) -> Unit = remember {
                             { song, homeQueue ->
-                                scope.launch {
-                                    repository.incrementPlayCount(song.id)
-                                    repository.recordRecentlyPlayed(song.id)
-                                }
                                 playerConnection.playSong(
                                     song = song,
                                     queue = homeQueue,
@@ -280,10 +279,6 @@ fun MainScreen(
                                 currentPlayingSongId = currentSong?.id,
                                 repository = repository,
                                 onSongClick = { song, searchQueue ->
-                                    scope.launch {
-                                        repository.incrementPlayCount(song.id)
-                                        repository.recordRecentlyPlayed(song.id)
-                                    }
                                     playerConnection.playSong(
                                         song = song,
                                         queue = searchQueue,
@@ -293,8 +288,9 @@ fun MainScreen(
                             )
                             MainTab.LIBRARY -> LibraryScreen(
                                 playlists = playlists,
-                                totalSongCount = allSongs.size,
                                 allSongs = allSongs,
+                                likedSongs = likedSongs,
+                                downloadedSongs = downloadedSongs,
                                 onPlaylistClick = openPlaylist,
                                 onCreatePlaylist = { name ->
                                     scope.launch {
@@ -434,7 +430,7 @@ fun MainScreen(
         // Master Library Password Challenge Dialog (For "All Songs" playlist only)
         pendingProtectedPlaylist?.let { pl ->
             PasswordChallengeDialog(
-                onSuccess = {
+                onUnlocked = {
                     pendingProtectedPlaylist = null
                     selectedPlaylist = pl
                 },

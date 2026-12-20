@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import com.example.spotify_clone.data.local.AppDatabase
 import com.example.spotify_clone.data.local.CachedSongEntity
+import com.example.spotify_clone.data.downloads.Downloads
 import com.example.spotify_clone.data.models.Playlist
 import com.example.spotify_clone.data.models.Song
 import com.google.firebase.auth.FirebaseAuth
@@ -25,6 +26,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
@@ -105,6 +107,9 @@ class FirebaseRepository(private val context: Context) {
                 }
         }
 
+        // Files of deleted songs that the server could not remove last time
+        repositoryScope.launch { ingestionService.retryPendingDeletions() }
+
         // 1. Immediately emit Room cache (0ms instant startup)
         repositoryScope.launch {
             try {
@@ -131,11 +136,11 @@ class FirebaseRepository(private val context: Context) {
                         runCatching { Song.fromFirestore(doc) }.getOrNull()
                     }.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.title })
 
-                    // Content equality check: If IDs and titles match current cache, DO NOT emit
-                    // to prevent unnecessary recompositions and flickering in UI
+                    // Play counts change on every song played, so on their own they don't emit:
+                    // that would recompose every list for nothing
                     val current = _allSongsFlow.value
                     val isIdentical = current.size == songs.size && current.indices.all { i ->
-                        current[i].id == songs[i].id && current[i].title == songs[i].title
+                        current[i].copy(playCount = songs[i].playCount) == songs[i]
                     }
 
                     if (!isIdentical) {
@@ -201,8 +206,10 @@ class FirebaseRepository(private val context: Context) {
      * Live stream of tracks for a given playlist.
      */
     fun streamPlaylistSongs(playlistId: String): Flow<List<Song>> {
-        if (playlistId == "all_songs") {
-            return allSongsFlow
+        when (playlistId) {
+            Playlist.ALL_SONGS_ID -> return allSongsFlow
+            Playlist.LIKED_SONGS_ID -> return streamLikedSongs()
+            Playlist.DOWNLOADS_ID -> return streamDownloadedSongs()
         }
         return callbackFlow {
 
@@ -362,13 +369,45 @@ class FirebaseRepository(private val context: Context) {
         awaitClose { listener.remove() }
     }.flowOn(Dispatchers.IO)
 
+    /** The liked songs themselves, newest like first. */
+    fun streamLikedSongs(): Flow<List<Song>> {
+        val uid = auth.currentUser?.uid ?: return flowOf(emptyList())
+        val likedIds = callbackFlow {
+            val listener = firestore.collection("users").document(uid).collection("likedSongs")
+                .addSnapshotListener { snapshot, error ->
+                    if (error != null || snapshot == null) return@addSnapshotListener
+                    trySend(
+                        snapshot.documents
+                            // A song liked just now has no server time yet, so use the phone's
+                            .sortedByDescending {
+                                it.getTimestamp("likedAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                            }
+                            .map { it.id }
+                    )
+                }
+            awaitClose { listener.remove() }
+        }
+        return combine(likedIds, allSongsFlow) { ids, songs ->
+            val songsById = songs.associateBy { it.id }
+            ids.mapNotNull { songsById[it] }
+        }.flowOn(Dispatchers.IO)
+    }
+
+    fun streamDownloadedSongs(): Flow<List<Song>> =
+        combine(Downloads.downloadedIds, allSongsFlow) { ids, songs -> songs.filter { it.id in ids } }
+            .flowOn(Dispatchers.IO)
+
     suspend fun toggleLikeSong(songId: String, isCurrentlyLiked: Boolean) {
         val uid = auth.currentUser?.uid ?: return
         val docRef = firestore.collection("users").document(uid).collection("likedSongs").document(songId)
-        if (isCurrentlyLiked) {
-            docRef.delete().await()
-        } else {
-            docRef.set(mapOf("likedAt" to FieldValue.serverTimestamp())).await()
+        try {
+            if (isCurrentlyLiked) {
+                docRef.delete().await()
+            } else {
+                docRef.set(mapOf("likedAt" to FieldValue.serverTimestamp())).await()
+            }
+        } catch (e: FirebaseFirestoreException) {
+            Log.w("FirebaseRepository", "Could not change the like: ${e.message}")
         }
     }
 
@@ -493,25 +532,9 @@ class FirebaseRepository(private val context: Context) {
         firestore.collection("playlists").document(playlistId).delete().await()
     }
 
-    suspend fun incrementPlayCount(songId: String) {
-        val uid = auth.currentUser?.uid
-        if (uid != null) {
-            val userPlayRef = firestore.collection("users").document(uid).collection("playCounts").document(songId)
-            userPlayRef.set(mapOf("count" to FieldValue.increment(1)), com.google.firebase.firestore.SetOptions.merge())
-        }
-        firestore.collection("tracks").document(songId)
-            .update("playCount", FieldValue.increment(1))
-    }
-
     // ══════════════════════════════════════════════════════════════════════════
     // RECENTLY PLAYED & SEARCH HISTORY & PLAYLIST ORDER
     // ══════════════════════════════════════════════════════════════════════════
-
-    suspend fun recordRecentlyPlayed(songId: String) {
-        val uid = auth.currentUser?.uid ?: return
-        firestore.collection("users").document(uid).collection("recentlyPlayed").document(songId)
-            .set(mapOf("trackId" to songId, "playedAt" to com.google.firebase.firestore.FieldValue.serverTimestamp()))
-    }
 
     suspend fun removeRecentlyPlayed(songId: String) {
         val uid = auth.currentUser?.uid ?: return
@@ -665,11 +688,16 @@ class FirebaseRepository(private val context: Context) {
 
     suspend fun deleteTrack(trackId: String) = kotlinx.coroutines.withContext(Dispatchers.IO) {
         try {
-            // 1. Delete from Firestore tracks collection immediately
-            firestore.collection("tracks").document(trackId).delete().await()
+            // 1. Delete from Firestore tracks collection immediately, keeping its file names for the server
+            val trackRef = firestore.collection("tracks").document(trackId)
+            val track = trackRef.get().await()
+            val audioPublicId = track.getString("audio_public_id").orEmpty()
+            val coverPublicId = track.getString("cover_public_id").orEmpty()
+            trackRef.delete().await()
 
             // 2. Delete from local SQLite Room cache
             songDao.deleteSongById(trackId)
+            Downloads.remove(listOf(trackId))
 
             // 3. Remove references from all playlists asynchronously
             repositoryScope.launch {
@@ -690,7 +718,7 @@ class FirebaseRepository(private val context: Context) {
                 }
 
                 try {
-                    ingestionService.deleteTrack(trackId)
+                    ingestionService.deleteTrackFiles(trackId, audioPublicId, coverPublicId)
                 } catch (e: Exception) {
                     Log.w("FirebaseRepository", "Backend deleteTrack warning: ${e.message}")
                 }

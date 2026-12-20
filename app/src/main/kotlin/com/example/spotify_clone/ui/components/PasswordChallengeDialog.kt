@@ -1,5 +1,13 @@
 package com.example.spotify_clone.ui.components
 
+import android.app.Activity
+import android.app.KeyguardManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalContext
+import com.example.spotify_clone.utils.LibraryLock
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -20,21 +28,55 @@ import androidx.compose.ui.unit.sp
 import com.example.spotify_clone.ui.theme.SpotifyColors
 import com.example.spotify_clone.ui.theme.SpotifyMixFontFamily
 
+/** Asks for the All Songs password, or lets the user choose one the first time. */
 @Composable
 fun PasswordChallengeDialog(
-    onSuccess: () -> Unit,
+    onUnlocked: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val lock = remember { LibraryLock(context) }
+    var isChoosing by remember { mutableStateOf(!lock.hasPassword) }
     var password by remember { mutableStateOf("") }
-    var hasError by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var isChecking by remember { mutableStateOf(false) }
+
+    // A forgotten password can be replaced by whoever can unlock the phone itself
+    val confirmPhoneLock = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        if (it.resultCode == Activity.RESULT_OK) {
+            isChoosing = true
+            password = ""
+            error = null
+        }
+    }
 
     fun submit() {
-        // Default unlock password (can be customized or linked to user auth)
-        if (password.trim() == "spotify" || password.trim() == "admin") {
-            onSuccess()
-        } else {
-            hasError = true
+        if (isChecking) return
+        if (isChoosing && password.length < LibraryLock.MIN_LENGTH) {
+            error = "Use at least ${LibraryLock.MIN_LENGTH} characters"
+            return
         }
+        isChecking = true
+        scope.launch {
+            if (isChoosing) {
+                lock.setPassword(password)
+                onUnlocked()
+            } else if (lock.isCorrect(password)) {
+                onUnlocked()
+            } else {
+                error = "Access Denied • Incorrect Password"
+            }
+            isChecking = false
+        }
+    }
+
+    fun forgotPassword() {
+        @Suppress("DEPRECATION")
+        val intent = context.getSystemService(KeyguardManager::class.java)
+            .createConfirmDeviceCredentialIntent("Reset the All Songs password", "Confirm your phone's screen lock")
+        if (intent != null) confirmPhoneLock.launch(intent)
+        else error = "Set a screen lock on your phone first"
     }
 
     AlertDialog(
@@ -62,7 +104,8 @@ fun PasswordChallengeDialog(
         text = {
             Column {
                 Text(
-                    text = "Enter master password to access the complete music library:",
+                    text = if (isChoosing) "Choose a password for All Songs. You'll need it each time you open the page."
+                    else "Enter your password to open All Songs:",
                     fontFamily = SpotifyMixFontFamily,
                     fontSize = 13.sp,
                     color = SpotifyColors.lightGrey
@@ -74,11 +117,11 @@ fun PasswordChallengeDialog(
                     value = password,
                     onValueChange = {
                         password = it
-                        hasError = false
+                        error = null
                     },
                     placeholder = {
                         Text(
-                            text = "Enter Password",
+                            text = if (isChoosing) "New Password" else "Enter Password",
                             fontFamily = SpotifyMixFontFamily,
                             color = SpotifyColors.lightGrey
                         )
@@ -90,7 +133,7 @@ fun PasswordChallengeDialog(
                     ),
                     keyboardActions = KeyboardActions(onDone = { submit() }),
                     singleLine = true,
-                    isError = hasError,
+                    isError = error != null,
                     shape = RoundedCornerShape(8.dp),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedContainerColor = Color(0xFF1E1E1E),
@@ -105,22 +148,33 @@ fun PasswordChallengeDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                if (hasError) {
+                error?.let { message ->
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "Access Denied • Incorrect Password",
+                        text = message,
                         fontFamily = SpotifyMixFontFamily,
                         fontSize = 12.sp,
                         color = Color(0xFFE22134),
                         fontWeight = FontWeight.SemiBold
                     )
                 }
+
+                if (!isChoosing) {
+                    TextButton(onClick = { forgotPassword() }) {
+                        Text(
+                            text = "Forgot password?",
+                            fontFamily = SpotifyMixFontFamily,
+                            fontSize = 13.sp,
+                            color = SpotifyColors.lightGrey
+                        )
+                    }
+                }
             }
         },
         confirmButton = {
             TextButton(onClick = { submit() }) {
                 Text(
-                    text = "UNLOCK",
+                    text = if (isChoosing) "SAVE" else "UNLOCK",
                     fontFamily = SpotifyMixFontFamily,
                     fontWeight = FontWeight.Bold,
                     color = SpotifyColors.green

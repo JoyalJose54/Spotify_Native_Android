@@ -9,6 +9,7 @@ import coil3.disk.directory
 import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.crossfade
+import com.example.spotify_clone.data.downloads.Downloads
 import com.google.firebase.FirebaseApp
 import okhttp3.Cache
 import okhttp3.OkHttpClient
@@ -19,6 +20,7 @@ class SpotifyApp : Application(), SingletonImageLoader.Factory {
     override fun onCreate() {
         super.onCreate()
         FirebaseApp.initializeApp(this)
+        Downloads.init(this)
     }
 
     override fun newImageLoader(context: PlatformContext): ImageLoader {

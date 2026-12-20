@@ -68,9 +68,10 @@ data class Song(
                 durationMs = durationMs,
                 isExplicit = data["isExplicit"] as? Boolean ?: false,
                 trackNumber = trackNumber,
-                videoId = data["videoId"] as? String ?: "",
+                videoId = data["video_id"] as? String ?: data["videoId"] as? String ?: "",
                 playCount = playCount,
-                createdAt = (data["createdAt"] as? Timestamp)?.toDate()
+                // The server saves this as addedAt
+                createdAt = ((data["addedAt"] ?: data["createdAt"]) as? Timestamp)?.toDate()
             )
         }
     }
@@ -89,7 +90,14 @@ data class Playlist(
     val isSpotifyOwned: Boolean = false,
     val createdAt: Date? = null
 ) {
+    /** Pages made by the app itself, which can't be renamed, reordered or deleted. */
+    val isBuiltIn: Boolean get() = id == ALL_SONGS_ID || id == LIKED_SONGS_ID || id == DOWNLOADS_ID
+
     companion object {
+        const val ALL_SONGS_ID = "all_songs"
+        const val LIKED_SONGS_ID = "liked_songs"
+        const val DOWNLOADS_ID = "downloads"
+
         fun fromFirestore(doc: DocumentSnapshot, resolvedTracks: List<Song> = emptyList()): Playlist {
             val data = doc.data ?: emptyMap<String, Any>()
 

@@ -265,7 +265,8 @@ fun AlbumScreen(
                 onDismiss = { selectedTrackForOptions = null },
                 onAddToPlaylist = {
                     selectedTrackForPlaylistSave = track
-                }
+                },
+                playerConnection = playerConnection
             )
         }
 

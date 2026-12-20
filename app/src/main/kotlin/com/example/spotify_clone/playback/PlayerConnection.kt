@@ -4,7 +4,9 @@ import android.content.ComponentName
 import android.content.Context
 import androidx.annotation.OptIn
 import androidx.media3.common.MediaItem
+import androidx.media3.common.C
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
@@ -37,6 +39,9 @@ enum class SleepTimerOption(val label: String, val minutes: Int?) {
             "Your sleep timer is set for $label"
         }
 }
+
+/** A song waiting in the queue. [index] is its place in the player's own list. */
+data class QueueEntry(val index: Int, val song: Song, val isQueuedByUser: Boolean)
 
 @OptIn(UnstableApi::class)
 class PlayerConnection(private val context: Context) {
@@ -77,6 +82,10 @@ class PlayerConnection(private val context: Context) {
     private val _queueIndex = MutableStateFlow(0)
     val queueIndex: StateFlow<Int> = _queueIndex.asStateFlow()
 
+    private val _upcoming = MutableStateFlow<List<QueueEntry>>(emptyList())
+    /** The songs after the current one, in the order they will really play, also when shuffled. */
+    val upcoming: StateFlow<List<QueueEntry>> = _upcoming.asStateFlow()
+
     private var sleepTimerJob: Job? = null
     private val _activeSleepTimerOption = MutableStateFlow<SleepTimerOption?>(null)
     val activeSleepTimerOption: StateFlow<SleepTimerOption?> = _activeSleepTimerOption.asStateFlow()
@@ -111,10 +120,13 @@ class PlayerConnection(private val context: Context) {
                 ) {
                     clearSleepTimer()
                     controller?.pause()
-                    return
                 }
+                updateUpcoming()
                 val mediaId = mediaItem?.mediaId
-                val matchedIndex = _playlist.value.indexOfFirst { it.id == mediaId }
+                // The same song can be in the queue twice, so trust the player's position first
+                val playerIndex = player.currentMediaItemIndex
+                val matchedIndex = if (_playlist.value.getOrNull(playerIndex)?.id == mediaId) playerIndex
+                else _playlist.value.indexOfFirst { it.id == mediaId }
                 if (matchedIndex >= 0) {
                     _queueIndex.value = matchedIndex
                     val current = _playlist.value[matchedIndex]
@@ -127,12 +139,21 @@ class PlayerConnection(private val context: Context) {
                         artist = mediaItem.mediaMetadata.artist?.toString() ?: "",
                         album = mediaItem.mediaMetadata.albumTitle?.toString() ?: "",
                         imageUrl = mediaItem.mediaMetadata.artworkUri?.toString() ?: "",
-                        streamUrl = ""
+                        streamUrl = mediaItem.requestMetadata.mediaUri?.toString() ?: ""
                     )
                     _currentSong.value = fallback
                     saveLastSong(fallback)
                 }
                 _durationMs.value = player.duration.coerceAtLeast(0L)
+            }
+
+            // Positions are only followed while playing, so skips and jumps while paused are caught here
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int
+            ) {
+                _currentPositionMs.value = newPosition.positionMs.coerceAtLeast(0L)
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -150,7 +171,10 @@ class PlayerConnection(private val context: Context) {
 
             override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
                 _isShuffle.value = shuffleModeEnabled
+                updateUpcoming()
             }
+
+            override fun onTimelineChanged(timeline: Timeline, reason: Int) = updateUpcoming()
 
             override fun onRepeatModeChanged(repeatMode: Int) {
                 _repeatMode.value = repeatMode
@@ -167,6 +191,12 @@ class PlayerConnection(private val context: Context) {
 
         val currentItem = player.currentMediaItem
         if (currentItem != null) {
+            // The music kept playing while the app was closed, so its queue has to be read back
+            if (_playlist.value.isEmpty()) {
+                _playlist.value = List(player.mediaItemCount) { MediaPlaybackService.mediaItemToSong(player.getMediaItemAt(it)) }
+                _queueIndex.value = player.currentMediaItemIndex
+            }
+            updateUpcoming()
             val matched = _playlist.value.find { it.id == currentItem.mediaId }
             if (matched != null) {
                 _currentSong.value = matched
@@ -208,21 +238,77 @@ class PlayerConnection(private val context: Context) {
 
     fun playSong(song: Song, queue: List<Song> = emptyList(), playlistName: String = "", startIndex: Int = -1) {
         val player = controller ?: return
-        val currentQueue = if (queue.isNotEmpty()) queue else listOf(song)
-        _playlist.value = currentQueue
+        val newQueue = if (queue.isNotEmpty()) queue else listOf(song)
         if (playlistName.isNotEmpty()) {
             _currentPlaylistName.value = playlistName
         }
 
-        val mediaItems = currentQueue.map { MediaPlaybackService.songToMediaItem(it) }
-        val index = if (startIndex >= 0) startIndex else currentQueue.indexOfFirst { it.id == song.id }.coerceAtLeast(0)
+        val index = if (startIndex >= 0) startIndex else newQueue.indexOfFirst { it.id == song.id }.coerceAtLeast(0)
         _queueIndex.value = index
+
+        // Songs the user queued are still waiting, so they move to the new playlist
+        val queued = (player.currentMediaItemIndex + 1..MediaPlaybackService.lastQueuedIndex(player))
+            .map { MediaPlaybackService.mediaItemToSong(player.getMediaItemAt(it)) }
+        val mediaItems = newQueue.map { MediaPlaybackService.songToMediaItem(it) }.toMutableList()
+        mediaItems.addAll(index + 1, queued.map { MediaPlaybackService.songToMediaItem(it, queuedByUser = true) })
+        _playlist.value = newQueue.toMutableList().apply {
+            addAll(index + 1, queued)
+        }
 
         player.setMediaItems(mediaItems, index, 0L)
         player.prepare()
         player.play()
         _currentSong.value = song
         saveLastSong(song)
+    }
+
+    /** Plays the song right after the current one. */
+    fun playNext(song: Song) = insertInQueue(song) { it.currentMediaItemIndex + 1 }
+
+    /** Plays the song after the current one and those already queued, before the playlist goes on. */
+    fun addToQueue(song: Song) = insertInQueue(song) { MediaPlaybackService.lastQueuedIndex(it) + 1 }
+
+    private fun insertInQueue(song: Song, position: (Player) -> Int) {
+        val player = controller ?: return
+        if (player.mediaItemCount == 0) {
+            // Nothing is loaded yet: load the song shown in the player, with this one behind it
+            val current = _currentSong.value?.takeIf { it.streamUrl.isNotEmpty() }
+            if (current == null) {
+                playSong(song)
+                return
+            }
+            _playlist.value = listOf(current)
+            _queueIndex.value = 0
+            player.setMediaItem(MediaPlaybackService.songToMediaItem(current))
+            player.prepare()
+        }
+        val index = position(player)
+        _playlist.value = _playlist.value.toMutableList().apply { add(index.coerceAtMost(size), song) }
+        player.addMediaItem(index, MediaPlaybackService.songToMediaItem(song, queuedByUser = true))
+    }
+
+    fun removeFromQueue(index: Int) {
+        val player = controller ?: return
+        if (index !in 0 until player.mediaItemCount || index == player.currentMediaItemIndex) return
+        _playlist.value = _playlist.value.filterIndexed { i, _ -> i != index }
+        player.removeMediaItem(index)
+        _queueIndex.value = player.currentMediaItemIndex
+    }
+
+    private fun updateUpcoming() {
+        val player = controller ?: return
+        val timeline = player.currentTimeline
+        val songs = _playlist.value
+        val entries = ArrayList<QueueEntry>()
+        var index = player.currentMediaItemIndex
+        while (index in 0 until timeline.windowCount && entries.size < timeline.windowCount) {
+            index = timeline.getNextWindowIndex(index, Player.REPEAT_MODE_OFF, player.shuffleModeEnabled)
+            if (index == C.INDEX_UNSET) break
+            val item = player.getMediaItemAt(index)
+            val song = songs.getOrNull(index)?.takeIf { it.id == item.mediaId } ?: MediaPlaybackService.mediaItemToSong(item)
+            entries.add(QueueEntry(index, song, MediaPlaybackService.isQueuedByUser(item)))
+        }
+        _upcoming.value = entries
     }
 
     fun skipToQueueIndex(index: Int) {
