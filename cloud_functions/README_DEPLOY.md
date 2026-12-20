@@ -25,7 +25,9 @@ CLOUDINARY_CLOUD_NAME=your_name
 CLOUDINARY_API_KEY=your_key
 CLOUDINARY_API_SECRET=your_secret
 FIREBASE_CREDENTIALS_JSON=../database/firebase-key.json
+INGEST_API_KEY=your_long_random_key
 ```
+Put the same key in `local.properties` as `server.key=your_long_random_key`, then rebuild the app. The server refuses requests without it.
 
 ### 3. Launching the Backend
 

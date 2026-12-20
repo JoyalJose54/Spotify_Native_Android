@@ -11,6 +11,8 @@ Endpoints:
     - GET  /preview  -> Audio preview streaming URL for Flutter Search
     - POST /delete   -> Complete track deletion (Cloudinary + Firestore)
     - GET  /ping     -> Health check & engine status
+
+Every endpoint except /ping needs the INGEST_API_KEY value in an "X-Api-Key" header.
 """
 
 from __future__ import annotations
@@ -28,7 +30,9 @@ import base64
 import io
 import zipfile
 import gc
+import hmac
 import threading
+import uuid
 from pathlib import Path
 
 try:
@@ -46,6 +50,8 @@ from firebase_admin import credentials, firestore
 from flask import Flask, request, jsonify
 from pydub import AudioSegment
 
+from covers import find_cover
+
 try:
     import mutagen
 except ImportError:
@@ -58,6 +64,26 @@ logging.basicConfig(level=logging.INFO, format="%(levelname)s  %(message)s")
 log = logging.getLogger("youtube_backend")
 
 app = Flask(__name__)
+
+# Secret shared with the app, so that only it can use this server
+INGEST_API_KEY = os.environ.get("INGEST_API_KEY", "").strip()
+if not INGEST_API_KEY:
+    log.error("INGEST_API_KEY is not set in .env, so every request except /ping will be refused")
+
+
+def _has_valid_key() -> bool:
+    sent = request.headers.get("X-Api-Key", "")
+    return bool(INGEST_API_KEY) and hmac.compare_digest(sent.encode("utf-8"), INGEST_API_KEY.encode("utf-8"))
+
+
+@app.before_request
+def _require_api_key():
+    if _has_valid_key():
+        return None
+    # /ping stays open for health checks, but a wrong key is reported so the app can tell
+    if request.path == "/ping" and "X-Api-Key" not in request.headers:
+        return None
+    return jsonify({"error": "Wrong or missing server key"}), 401
 
 # Firebase Admin
 _raw_cred = os.environ.get("FIREBASE_CREDENTIALS_JSON", "../database/firebase-key.json")
@@ -95,7 +121,6 @@ cloudinary.config(
 
 TRACKS_COL      = "tracks"
 PLAYLISTS_COL   = "playlists"
-YT_MUSIC_SEARCH = "https://music.youtube.com/search?q="
 
 # ─────────────────────────────────────────────────────────────────────────────
 #  Keep-Alive Heartbeat Daemon (Prevents Render Free-Tier 15-min Sleep/Cooloff)
@@ -429,117 +454,6 @@ def _get_audio_duration_ms(file_path: str) -> int:
     return 0
 
 
-def _clean_track_title(raw_title: str) -> str:
-    """Clean title formatting for search and studio metadata matching."""
-    t = raw_title
-    # Remove unclosed trailing brackets or parens from ellipsis truncation (e.g. "(Прем...")
-    t = re.sub(r"[\(\[][^\)\]]*$", "", t)
-    t = re.sub(r"\.{2,}", "", t)
-    if "|" in t:
-        parts = [p.strip() for p in t.split("|") if p.strip()]
-        if parts:
-            t = parts[0]
-    t = re.sub(r"\(.*?\)", "", t)
-    t = re.sub(r"\[.*?\]", "", t)
-    buzzwords = [
-        "official video", "video song", "music video", "lyric video", "lyrics",
-        "audio song", "official audio", "full video song", "full song", "hd", "4k",
-        "remastered", "premiere", "official", "video"
-    ]
-    for b in buzzwords:
-        t = re.sub(r"\b" + re.escape(b) + r"\b", "", t, flags=re.IGNORECASE)
-    # Strip channel handles like @SaiAbhyankkar -
-    t = re.sub(r"^@[A-Za-z0-9_.-]+\s*[-–:]\s*", "", t)
-    t = re.sub(r"\s+", " ", t).strip(" -_")
-    return t or raw_title
-
-
-def _fetch_itunes_cover(title: str, artist: str = "") -> tuple[str | None, dict | None]:
-    """
-    Search Apple Music / iTunes Store API for studio-grade 1200x1200 square artwork.
-    Matches commercial releases from Sony, Think Music, Warner, Universal, Bhavana Studios, etc.
-    Returns (high_res_cover_url, metadata_dict) or (None, None).
-    """
-    cleaned_title = _clean_track_title(title)
-    queries = [cleaned_title]
-
-    # If title has " - " (e.g. Artist - Track)
-    if " - " in cleaned_title:
-        queries.append(cleaned_title.replace(" - ", " "))
-        parts = [p.strip() for p in cleaned_title.split(" - ", 1) if p.strip()]
-        if len(parts) == 2:
-            queries.append(f"{parts[1]} {parts[0]}")
-            queries.append(parts[1])
-            queries.append(parts[0])
-
-    # Filter out generic YouTube channel labels (e.g. Sony Music South, Think Music India, VEVO, etc.)
-    generic_terms = ["records", "vevo", "music", "studios", "channel", "official", "entertainment", "south"]
-    is_generic_artist = any(k in artist.lower() for k in generic_terms) if artist else True
-    if artist and not is_generic_artist:
-        queries.insert(1, f"{cleaned_title} {artist}")
-
-    seen_queries = set()
-    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
-
-    for q in queries:
-        q_clean = q.strip()
-        if not q_clean or q_clean.lower() in seen_queries:
-            continue
-        seen_queries.add(q_clean.lower())
-
-        # Check song then album
-        for entity in ["song", "album"]:
-            url = f"https://itunes.apple.com/search?term={urllib.parse.quote(q_clean)}&entity={entity}&limit=3"
-            try:
-                resp = requests.get(url, headers=headers, timeout=5)
-                if resp.status_code == 200:
-                    data = resp.json()
-                    if data.get("resultCount", 0) > 0:
-                        item = data["results"][0]
-                        raw_art = item.get("artworkUrl100") or ""
-                        if raw_art:
-                            # Upgrade 100x100bb thumbnail to uncompressed 1200x1200bb studio square cover
-                            art_1200 = raw_art.replace("100x100bb", "1200x1200bb")
-                            meta = {
-                                "itunes_track": item.get("trackName") or item.get("collectionName"),
-                                "itunes_artist": item.get("artistName"),
-                                "itunes_album": item.get("collectionName"),
-                            }
-                            log.info("iTunes studio cover match for '%s' ('%s') -> %s", title, q_clean, art_1200)
-                            return art_1200, meta
-            except Exception as e:
-                log.debug("iTunes search query '%s' failed: %s", q_clean, e)
-
-    return None, None
-
-
-def _resolve_best_youtube_cover(url_or_vid: str) -> str:
-    """
-    Ensure YouTube thumbnail URLs do not use 4:3 letterboxed 'hqdefault.jpg'.
-    Upgrades to 16:9 'maxresdefault.jpg' or 'mqdefault.jpg'.
-    """
-    if not url_or_vid:
-        return ""
-    vid = url_or_vid
-    if "youtube.com" in url_or_vid or "i.ytimg.com" in url_or_vid or "youtu.be" in url_or_vid:
-        m = re.search(r"vi/([A-Za-z0-9_-]{11})", url_or_vid) or re.search(r"v=([A-Za-z0-9_-]{11})", url_or_vid)
-        if m:
-            vid = m.group(1)
-        else:
-            return url_or_vid
-
-    maxres = f"https://i.ytimg.com/vi/{vid}/maxresdefault.jpg"
-    try:
-        h = requests.head(maxres, timeout=3)
-        if h.status_code == 200:
-            return maxres
-    except Exception:
-        pass
-
-    return f"https://i.ytimg.com/vi/{vid}/mqdefault.jpg"
-
-
-
 # ─────────────────────────────────────────────────────────────────────────────
 #  YouTube Downloader & Search
 # ─────────────────────────────────────────────────────────────────────────────
@@ -578,25 +492,6 @@ def _search_youtube(title: str, artist: str) -> tuple[str | None, str | None, st
             log.warning("YouTube search query '%s' failed: %s", q, e)
 
     return None, None, None
-
-
-def _fetch_ytmusic_thumbnail(title: str, artist: str) -> str | None:
-    """Scrape YouTube Music search page for high-res official audio artwork."""
-    query = f"{artist} {title} official audio".strip()
-    url = YT_MUSIC_SEARCH + urllib.parse.quote(query)
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-        "Accept-Language": "en-US,en;q=0.9",
-    }
-    try:
-        resp = requests.get(url, headers=headers, timeout=10)
-        if resp.status_code == 200:
-            ids = re.findall(r'"videoId":"([A-Za-z0-9_-]{11})"', resp.text)
-            if ids:
-                return f"https://i.ytimg.com/vi/{ids[0]}/maxresdefault.jpg"
-    except Exception:
-        pass
-    return None
 
 
 def _download_via_youtube(yt_url: str, output_dir: str) -> tuple[str | None, int, str | None]:
@@ -703,42 +598,61 @@ def _download_via_youtube(yt_url: str, output_dir: str) -> tuple[str | None, int
 # ─────────────────────────────────────────────────────────────────────────────
 #  Cloudinary Upload Helpers
 # ─────────────────────────────────────────────────────────────────────────────
-def _sanitize_public_id(raw: str) -> str:
-    """Turn 'artist/title' into a safe Cloudinary public_id."""
-    return re.sub(r"[^a-zA-Z0-9/_-]", "_", raw)[:200]
-
-
-def _upload_square_cover(image_url: str | None, title: str, artist: str) -> tuple[str, str]:
+def _new_public_id(folder: str, artist: str, title: str) -> str:
     """
-    Upload cover artwork to Cloudinary:
-    1. First tries Apple Music / iTunes Store API for pristine 1200x1200 studio square masters.
-    2. If not found on Apple Music, sanitizes YouTube thumbnails to avoid 4:3 letterboxed 'hqdefault.jpg'.
-    3. Transforms and serves in high-resolution square format (1000x1000).
+    A safe Cloudinary public_id that no other song has. The random end matters: letters such as
+    Tamil or Hindi all become "_", so different songs could otherwise overwrite each other.
     """
-    target_url = None
+    def clean(text: str) -> str:
+        return re.sub(r"[^a-zA-Z0-9_-]", "_", text)[:80]
 
-    # Priority 1: High-resolution official studio release art from iTunes / Apple Music
-    itunes_art, _ = _fetch_itunes_cover(title, artist)
-    if itunes_art:
-        target_url = itunes_art
-        log.info("Using studio-grade iTunes cover for '%s - %s': %s", artist, title, itunes_art)
+    return f"{folder}/{clean(artist)}/{clean(title)}_{uuid.uuid4().hex[:12]}"
 
-    # Priority 2: Sanitize provided image URL (eliminate YouTube letterbox bars)
-    if not target_url and image_url:
-        if "i.ytimg.com" in image_url or "youtube.com" in image_url or "youtu.be" in image_url:
-            target_url = _resolve_best_youtube_cover(image_url)
-        else:
-            target_url = image_url
 
-    if not target_url:
-        return "", ""
+def _delete_file_if_unused(field: str, public_id: str | None, track_id: str) -> None:
+    """Delete a song's audio or cover from Cloudinary, unless another song uses the same file."""
+    folder, resource_type = {
+        "audio_public_id": ("audio/", "video"),
+        "cover_public_id": ("covers/", "image"),
+    }[field]
+    if not public_id or not public_id.startswith(folder):
+        return
 
-    public_id = _sanitize_public_id(f"covers/{artist}/{title}")
-    log.info("Uploading album cover to Cloudinary: %s (source: %s)", public_id, target_url[:80])
+    users = db.collection(TRACKS_COL).where(field, "==", public_id).limit(2).get()
+    if any(doc.id != track_id for doc in users):
+        log.info("Keeping %s, another song uses it", public_id)
+        return
+
+    log.info("Deleting from Cloudinary: %s", public_id)
+    result = cloudinary.uploader.destroy(public_id, resource_type=resource_type, invalidate=True)
+    if result.get("result") not in ("ok", "not found"):
+        raise RuntimeError(f"Cloudinary could not delete {public_id}: {result}")
+
+
+def _upload_square_cover(
+    title: str,
+    artist: str,
+    duration_ms: int = 0,
+    video_id: str = "",
+    fallback_url: str = "",
+) -> tuple[str, str, str]:
+    """
+    Find the song's cover (see covers.py) and upload it to Cloudinary as a 1000x1000 square.
+    Returns (cover_url, public_id, album_name), with empty strings if there is no cover.
+    """
+    ydl_opts = _get_ydl_opts({"quiet": True, "no_warnings": True, "extract_flat": True, "skip_download": True})
+    cover = find_cover(title, artist, duration_ms, video_id, ydl_opts)
+    album = cover.album if cover else ""
+    source_url = (cover.url if cover else "") or fallback_url
+    if not source_url and not (cover and cover.image):
+        return "", "", ""
+
+    public_id = _new_public_id("covers", artist, title)
+    log.info("Uploading cover to Cloudinary: %s (source: %s)", public_id, cover.source if cover else source_url[:80])
 
     try:
         result = cloudinary.uploader.upload(
-            target_url,
+            io.BytesIO(cover.image) if cover and cover.image else source_url,
             public_id=public_id,
             overwrite=True,
             transformation=[{
@@ -750,11 +664,10 @@ def _upload_square_cover(image_url: str | None, title: str, artist: str) -> tupl
                 "quality": "auto:best",
             }],
         )
-        return result["secure_url"], public_id
+        return result["secure_url"], public_id, album
     except Exception as e:
         log.warning("Album cover upload to Cloudinary failed: %s", e)
-        return target_url, ""
-
+        return source_url, "", album
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -891,6 +804,10 @@ def _link_to_playlist(playlist_id: str, track_id: str) -> None:
 # ─────────────────────────────────────────────────────────────────────────────
 @app.route("/ping", methods=["GET"])
 def ping():
+    # Without the key, only say that the server is up
+    if not _has_valid_key():
+        return jsonify({"status": "online"}), 200
+
     cookie_path = _get_cookie_file_path()
     cookie_present = bool(cookie_path)
     cookie_has_login = False
@@ -930,8 +847,6 @@ def ping():
         "keep_alive_target": os.environ.get("RENDER_EXTERNAL_URL") or os.environ.get("KEEP_ALIVE_URL") or "none",
         "dir_files": dir_files,
     }), 200
-
-
 
 
 @app.route("/search", methods=["GET"])
@@ -1063,20 +978,6 @@ def ingest():
                     "error": f"Track '{title} - {artist}' could not be found on YouTube."
                 }), 404
 
-        # Prefer high-resolution studio square cover from iTunes/Apple Music
-        itunes_art, itunes_meta = _fetch_itunes_cover(title, artist)
-        if itunes_art:
-            best_cover = itunes_art
-            log.info("Resolved iTunes studio cover for ingestion: %s", itunes_art)
-        else:
-            best_cover = thumbnail_url or yt_thumb
-            if not best_cover or "hqdefault" in best_cover or "mqdefault" in best_cover:
-                ytm_thumb = _fetch_ytmusic_thumbnail(title, artist)
-                if ytm_thumb:
-                    best_cover = ytm_thumb
-                elif found_vid:
-                    best_cover = _resolve_best_youtube_cover(found_vid)
-
         # 2. Deduplication check across video_id and title/artist
         if not bypass_dedup:
             existing_id = _find_existing_track(title, artist, video_id=found_vid)
@@ -1103,7 +1004,7 @@ def ingest():
             log.info("Audio downloaded & transcoded to M4A ✓ (%d ms)", duration_ms)
 
             # 4. Upload Audio and Artwork to Cloudinary concurrently
-            audio_pid = _sanitize_public_id(f"audio/{artist}/{title}")
+            audio_pid = _new_public_id("audio", artist, title)
             log.info("Uploading audio (%d KB) and cover concurrently to Cloudinary...", os.path.getsize(m4a_path) // 1024)
 
             from concurrent.futures import ThreadPoolExecutor
@@ -1118,18 +1019,20 @@ def ingest():
                 )
 
             def _upload_cover_task():
-                return _upload_square_cover(best_cover, title, artist)
+                # After the download, as the song's length helps to confirm the match
+                return _upload_square_cover(
+                    title, artist, duration_ms, found_vid or "", fallback_url=thumbnail_url or yt_thumb or ""
+                )
 
             with ThreadPoolExecutor(max_workers=2) as executor:
                 audio_future = executor.submit(_upload_audio_task)
                 cover_future = executor.submit(_upload_cover_task)
                 audio_res = audio_future.result()
-                cover_url, cover_pid = cover_future.result()
+                cover_url, cover_pid, album_name = cover_future.result()
 
             audio_url = audio_res["secure_url"]
 
         # 5. Save to Firestore
-        album_name = (itunes_meta.get("itunes_album") if itunes_meta else "") or ""
         track_meta = {
             "title": title,
             "artist": artist,
@@ -1137,16 +1040,23 @@ def ingest():
             "duration_ms": duration_ms,
             "video_id": found_vid or "",
         }
-        track_id = _create_firestore_track(
-            meta=track_meta,
-            secure_url=audio_url,
-            audio_public_id=audio_pid,
-            cover_url=cover_url,
-            cover_public_id=cover_pid,
-            source="youtube",
-            quality="256k_aac_high",
-            video_id=found_vid or "",
-        )
+        try:
+            track_id = _create_firestore_track(
+                meta=track_meta,
+                secure_url=audio_url,
+                audio_public_id=audio_pid,
+                cover_url=cover_url,
+                cover_public_id=cover_pid,
+                source="youtube",
+                quality="256k_aac_high",
+                video_id=found_vid or "",
+            )
+        except Exception:
+            # Don't leave files behind that no song uses
+            cloudinary.uploader.destroy(audio_pid, resource_type="video")
+            if cover_pid:
+                cloudinary.uploader.destroy(cover_pid)
+            raise
 
         # 6. Link to Playlist
         if playlist_id:
@@ -1174,33 +1084,31 @@ def ingest():
 def delete_track():
     """
     Complete track deletion:
-    1. Cloudinary audio + cover destruction
-    2. Firestore playlist references cleanup
+    1. Firestore playlist references cleanup
+    2. Cloudinary audio + cover destruction, unless another song uses the same file
     3. Firestore track document deletion
+    Request JSON: { "track_id": "...", "audio_public_id": "...", "cover_public_id": "..." }
+    The file names are only needed if the track document is already gone.
     """
     data = request.get_json(force=True)
     track_id = data.get("track_id")
 
     if not track_id:
         return jsonify({"error": "track_id is required"}), 400
+    if not db:
+        return jsonify({"error": "The database is not connected"}), 503
 
     try:
         track_ref = db.collection(TRACKS_COL).document(track_id)
         track = track_ref.get()
 
-        if not track.exists:
-            return jsonify({"error": "Track not found"}), 404
-
-        d = track.to_dict()
-        audio_pid = d.get("audio_public_id")
-        cover_pid = d.get("cover_public_id")
-
-        if audio_pid:
-            log.info("Deleting audio from Cloudinary: %s", audio_pid)
-            cloudinary.uploader.destroy(audio_pid, resource_type="video")
-        if cover_pid:
-            log.info("Deleting cover from Cloudinary: %s", cover_pid)
-            cloudinary.uploader.destroy(cover_pid)
+        if track.exists:
+            d = track.to_dict()
+        else:
+            # The app removes the database entry itself, then sends the file names to clean up
+            d = data
+            if not d.get("audio_public_id") and not d.get("cover_public_id"):
+                return jsonify({"error": "Track not found"}), 404
 
         playlists = db.collection(PLAYLISTS_COL).get()
         batch = db.batch()
@@ -1208,24 +1116,24 @@ def delete_track():
 
         for pl_doc in playlists:
             pl_data = pl_doc.to_dict()
-            fields = ["trackIds", "track_ids", "songIds"]
-            needs_update = False
-            update_body = {}
-
-            for f in fields:
-                if f in pl_data and isinstance(pl_data[f], list):
-                    if track_id in pl_data[f]:
-                        update_body[f] = firestore.ArrayRemove([track_id])
-                        needs_update = True
-
-            if needs_update:
+            update_body = {
+                f: firestore.ArrayRemove([track_id])
+                for f in ("trackIds", "track_ids", "songIds")
+                if isinstance(pl_data.get(f), list) and track_id in pl_data[f]
+            }
+            if update_body:
                 batch.update(pl_doc.reference, update_body)
                 updated_playlists += 1
 
         if updated_playlists > 0:
             batch.commit()
 
-        track_ref.delete()
+        # Files go before the entry: if this fails, the entry still knows which files to remove
+        _delete_file_if_unused("audio_public_id", d.get("audio_public_id"), track_id)
+        _delete_file_if_unused("cover_public_id", d.get("cover_public_id"), track_id)
+
+        if track.exists:
+            track_ref.delete()
 
         return jsonify({
             "status": "deleted",
@@ -1243,7 +1151,7 @@ def refresh_cover():
     """
     Refresh/Upgrade cover art for an existing track using iTunes studio masters:
     Request JSON: { "track_id": "...", "title": "...", "artist": "..." }
-    1. Looks up iTunes 1200x1200bb studio art.
+    1. Finds the cover: checked Apple Music art, official audio art, or the song's own video picture.
     2. Uploads to Cloudinary (1000x1000 square, quality: auto:best).
     3. Updates Firestore document's imageUrl and cover_public_id.
     """
@@ -1256,24 +1164,30 @@ def refresh_cover():
         return jsonify({"error": "track_id or (title and artist) is required"}), 400
 
     track_ref = None
+    track = {}
     if track_id and db:
         track_ref = db.collection(TRACKS_COL).document(track_id)
-        if not title:
-            snap = track_ref.get()
-            if snap.exists:
-                td = snap.to_dict()
-                title = td.get("title", "")
-                artist = td.get("artist", "")
+        snap = track_ref.get()
+        if snap.exists:
+            track = snap.to_dict()
+            title = title or track.get("title", "")
+            artist = artist or track.get("artist", "")
 
-    new_cover_url, new_public_id = _upload_square_cover(None, title, artist)
+    new_cover_url, new_public_id, _ = _upload_square_cover(
+        title, artist, track.get("duration_ms") or 0, track.get("video_id") or ""
+    )
     if not new_cover_url:
-        return jsonify({"error": f"No studio cover found for '{title} - {artist}'"}), 404
+        return jsonify({"error": f"No cover found for '{title} - {artist}'"}), 404
 
     if track_ref and db:
         track_ref.update({
             "imageUrl": new_cover_url,
             "cover_public_id": new_public_id,
         })
+        try:
+            _delete_file_if_unused("cover_public_id", track.get("cover_public_id"), track_id)
+        except Exception as e:
+            log.warning("The old cover could not be deleted: %s", e)
 
     return jsonify({
         "status": "updated",
