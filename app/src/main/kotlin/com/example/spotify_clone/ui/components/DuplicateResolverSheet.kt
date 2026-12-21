@@ -3,26 +3,51 @@ package com.example.spotify_clone.ui.components
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircleOutline
-import androidx.compose.material.icons.filled.CleaningServices
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.SelectAll
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.filled.RadioButtonChecked
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -35,56 +60,46 @@ import com.example.spotify_clone.ui.theme.SpotifyColors
 import com.example.spotify_clone.ui.theme.SpotifyMixFontFamily
 import com.example.spotify_clone.utils.DuplicateGroup
 import com.example.spotify_clone.utils.SongDuplicateMatcher
+import com.example.spotify_clone.utils.thumbnailUrl
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
+private val Amber = Color(0xFFFFB300)
+private val Danger = Color(0xFFFF5252)
+
+/** A removal waiting for the user's yes: each copy with the song it is merged into. */
+private class PendingRemoval(val title: String, val copies: List<Pair<Song, Song>>)
+
+/** Lists copies of the same song, and deletes the extra copies from the database and storage. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DuplicateResolverSheet(
     repository: FirebaseRepository,
     onDismiss: () -> Unit
 ) {
-    val allSongs by repository.streamAllSongs().collectAsState(initial = emptyList())
-    val coroutineScope = rememberCoroutineScope()
-
-    var isProcessing by remember { mutableStateOf(false) }
-    var showAutoCleanConfirm by remember { mutableStateOf(false) }
-    var showDeleteSelectedConfirm by remember { mutableStateOf(false) }
-    var songToDelete by remember { mutableStateOf<Song?>(null) }
-    var statusMessage by remember { mutableStateOf<String?>(null) }
-
-    // Multi-select map: song.id -> Boolean (checked for deletion)
-    val selectedSongIds = remember { mutableStateMapOf<String, Boolean>() }
-
-    // Group songs by word-level & messy title matching using SongDuplicateMatcher
-    val duplicateGroups: List<DuplicateGroup> by remember(allSongs) {
-        derivedStateOf {
-            SongDuplicateMatcher.findDuplicatesInLibrary(allSongs)
-        }
+    val allSongs by remember(repository) { repository.streamAllSongs() }.collectAsState<List<Song>, List<Song>?>(initial = null)
+    val groups by produceState<List<DuplicateGroup>?>(null, allSongs) {
+        val songs = allSongs ?: return@produceState
+        value = withContext(Dispatchers.Default) { SongDuplicateMatcher.findDuplicatesInLibrary(songs) }
     }
+    // The copy to keep in each group, by the group's suggested song; the user can pick another
+    val keepChoice = remember { mutableStateMapOf<String, String>() }
+    var pending by remember { mutableStateOf<PendingRemoval?>(null) }
+    var progress by remember { mutableStateOf<String?>(null) }
+    var message by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
 
-    val totalDuplicateSongs by remember(duplicateGroups) {
-        derivedStateOf { duplicateGroups.sumOf { it.songs.size } }
+    fun keptSong(group: DuplicateGroup) = group.songs.firstOrNull { it.id == keepChoice[group.keep.id] } ?: group.keep
+    fun copiesToRemove(group: DuplicateGroup): List<Pair<Song, Song>> {
+        val keep = keptSong(group)
+        return group.songs.filter { it.id != keep.id }.map { it to keep }
     }
-
-    val totalExtraEntries by remember(duplicateGroups) {
-        derivedStateOf { duplicateGroups.sumOf { it.songs.size - 1 } }
-    }
-
-    val selectedCount = selectedSongIds.count { it.value }
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = Color(0xFF141414),
-        dragHandle = {
-            Box(
-                modifier = Modifier
-                    .padding(vertical = 12.dp)
-                    .width(40.dp)
-                    .height(4.dp)
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(Color.Gray.copy(alpha = 0.6f))
-            )
-        }
+        onDismissRequest = { if (progress == null) onDismiss() },
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = Color(0xFF141414)
     ) {
         Column(
             modifier = Modifier
@@ -92,676 +107,256 @@ fun DuplicateResolverSheet(
                 .fillMaxHeight(0.92f)
                 .padding(horizontal = 20.dp)
         ) {
-            if (duplicateGroups.isEmpty()) {
-                // Empty state: Clean database
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.CheckCircleOutline,
-                        contentDescription = null,
-                        tint = SpotifyColors.green,
-                        modifier = Modifier.size(68.dp)
-                    )
-
-                    Spacer(modifier = Modifier.height(20.dp))
-
-                    Text(
-                        text = "No Duplicates Found",
-                        fontFamily = SpotifyMixFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 20.sp,
-                        color = Color.White
-                    )
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    Text(
-                        text = "Strict checking found 0 duplicate songs in your library. Every track is unique!",
-                        fontFamily = SpotifyMixFontFamily,
-                        fontSize = 14.sp,
-                        color = SpotifyColors.lightGrey,
-                        textAlign = TextAlign.Center
-                    )
-
-                    Spacer(modifier = Modifier.height(28.dp))
-
-                    Button(
-                        onClick = onDismiss,
-                        colors = ButtonDefaults.buttonColors(containerColor = SpotifyColors.green),
-                        shape = RoundedCornerShape(24.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = "Done",
-                            fontFamily = SpotifyMixFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.Black,
-                            fontSize = 15.sp
-                        )
-                    }
+            val current = groups
+            when {
+                current == null -> CenterMessage {
+                    CircularProgressIndicator(color = SpotifyColors.green)
+                    Spacer(Modifier.height(16.dp))
+                    BodyText("Comparing every song in your library…")
                 }
-            } else {
-                // Duplicates Header
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Duplicates Checker",
-                            fontFamily = SpotifyMixFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 20.sp,
-                            color = Color.White
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = "Found ${duplicateGroups.size} cluster(s) with $totalDuplicateSongs songs ($totalExtraEntries duplicates)",
-                            fontFamily = SpotifyMixFontFamily,
-                            fontSize = 12.sp,
-                            color = SpotifyColors.lightGrey
-                        )
-                    }
-
-                    if (!isProcessing) {
+                current.isEmpty() -> CenterMessage {
+                    Icon(Icons.Default.CheckCircleOutline, null, tint = SpotifyColors.green, modifier = Modifier.size(64.dp))
+                    Spacer(Modifier.height(16.dp))
+                    Text("No duplicates", fontFamily = SpotifyMixFontFamily, fontWeight = FontWeight.Bold, fontSize = 20.sp, color = Color.White)
+                    Spacer(Modifier.height(8.dp))
+                    BodyText("Every song in your library is a different recording.")
+                    message?.let { Spacer(Modifier.height(8.dp)); BodyText(it, SpotifyColors.green) }
+                }
+                else -> {
+                    val sure = current.filter { it.isSure }
+                    Text("Duplicate songs", fontFamily = SpotifyMixFontFamily, fontWeight = FontWeight.Bold, fontSize = 22.sp, color = Color.White)
+                    Spacer(Modifier.height(4.dp))
+                    BodyText(
+                        "${current.size} ${if (current.size == 1) "song has" else "songs have"} copies • " +
+                            "${current.sumOf { it.songs.size - 1 }} extra ${if (current.sumOf { it.songs.size - 1 } == 1) "copy" else "copies"}",
+                        textAlign = TextAlign.Start
+                    )
+                    BodyText(
+                        "Tap a song to keep that copy. Removing a copy moves its playlists and like to the one you keep.",
+                        textAlign = TextAlign.Start
+                    )
+                    message?.let { BodyText(it, SpotifyColors.green, TextAlign.Start) }
+                    if (sure.size > 1) {
+                        Spacer(Modifier.height(10.dp))
                         Button(
-                            onClick = { showAutoCleanConfirm = true },
+                            onClick = {
+                                pending = PendingRemoval("all sure duplicates", sure.flatMap { copiesToRemove(it) })
+                            },
+                            enabled = progress == null,
                             colors = ButtonDefaults.buttonColors(containerColor = SpotifyColors.green),
-                            shape = RoundedCornerShape(20.dp),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                            shape = RoundedCornerShape(20.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.CleaningServices,
-                                contentDescription = null,
-                                tint = Color.Black,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = "Auto Clean",
+                                "Remove all sure copies (${sure.sumOf { it.songs.size - 1 }})",
                                 fontFamily = SpotifyMixFontFamily,
                                 fontWeight = FontWeight.Bold,
-                                color = Color.Black,
-                                fontSize = 12.sp
+                                color = Color.Black
                             )
                         }
                     }
-                }
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                // Quick Selection Bar
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    FilterChip(
-                        selected = false,
-                        onClick = {
-                            // Preselect all entries except the first one in each group
-                            selectedSongIds.clear()
-                            for (group in duplicateGroups) {
-                                for (i in 1 until group.songs.size) {
-                                    selectedSongIds[group.songs[i].id] = true
-                                }
-                            }
-                        },
-                        label = {
-                            Text("Select Duplicates (Keep 1st)", fontSize = 11.sp, fontFamily = SpotifyMixFontFamily)
-                        },
-                        colors = FilterChipDefaults.filterChipColors(
-                            containerColor = Color.White.copy(alpha = 0.08f),
-                            labelColor = Color.White
-                        ),
-                        shape = RoundedCornerShape(16.dp)
-                    )
-
-                    if (selectedCount > 0) {
-                        FilterChip(
-                            selected = false,
-                            onClick = { selectedSongIds.clear() },
-                            label = {
-                                Text("Clear Selection", fontSize = 11.sp, fontFamily = SpotifyMixFontFamily)
-                            },
-                            colors = FilterChipDefaults.filterChipColors(
-                                containerColor = Color.White.copy(alpha = 0.08f),
-                                labelColor = Color(0xFFFF5252)
-                            ),
-                            shape = RoundedCornerShape(16.dp)
-                        )
+                    progress?.let {
+                        Spacer(Modifier.height(8.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(color = SpotifyColors.green, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(8.dp))
+                            BodyText(it, textAlign = TextAlign.Start)
+                        }
                     }
-                }
-
-                statusMessage?.let { msg ->
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = msg,
-                        fontFamily = SpotifyMixFontFamily,
-                        fontSize = 12.sp,
-                        color = if (msg.startsWith("Error")) Color(0xFFFF5252) else SpotifyColors.green
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(8.dp))
-                HorizontalDivider(color = Color.White.copy(alpha = 0.1f))
-                Spacer(modifier = Modifier.height(8.dp))
-
-                if (isProcessing) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        CircularProgressIndicator(color = SpotifyColors.green)
-                    }
-                } else {
+                    Spacer(Modifier.height(12.dp))
                     LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                        modifier = Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        items(duplicateGroups) { group ->
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(Color.White.copy(alpha = 0.04f))
-                                    .border(
-                                        width = 1.dp,
-                                        color = SpotifyColors.green.copy(alpha = 0.25f),
-                                        shape = RoundedCornerShape(10.dp)
-                                    )
-                                    .padding(12.dp)
-                            ) {
-                                // Group Header with matched words
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(8.dp)
-                                                .clip(CircleShape)
-                                                .background(SpotifyColors.green)
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(
-                                            text = "Matched: ${group.matchedWords.joinToString(", ") { "\"$it\"" }}",
-                                            fontFamily = SpotifyMixFontFamily,
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 12.sp,
-                                            color = SpotifyColors.green,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    Text(
-                                        text = "${group.songs.size} versions",
-                                        fontFamily = SpotifyMixFontFamily,
-                                        fontSize = 11.sp,
-                                        color = SpotifyColors.lightGrey
-                                    )
-                                }
-
-                                Spacer(modifier = Modifier.height(10.dp))
-
-                                // Song entries in this duplicate cluster
-                                group.songs.forEachIndexed { idx, songEntry ->
-                                    val isKeepDefault = (idx == 0)
-                                    val isChecked = selectedSongIds[songEntry.id] == true
-
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(vertical = 4.dp)
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(
-                                                if (isChecked) Color(0xFFFF5252).copy(alpha = 0.15f)
-                                                else if (isKeepDefault) SpotifyColors.green.copy(alpha = 0.08f)
-                                                else Color.Black.copy(alpha = 0.35f)
-                                            )
-                                            .border(
-                                                width = 1.dp,
-                                                color = if (isChecked) Color(0xFFFF5252).copy(alpha = 0.6f)
-                                                else Color.Transparent,
-                                                shape = RoundedCornerShape(8.dp)
-                                            )
-                                            .clickable {
-                                                // Toggle checkbox
-                                                val current = selectedSongIds[songEntry.id] ?: false
-                                                selectedSongIds[songEntry.id] = !current
-                                            }
-                                            .padding(horizontal = 8.dp, vertical = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        // Checkbox for selection
-                                        Checkbox(
-                                            checked = isChecked,
-                                            onCheckedChange = { checked ->
-                                                selectedSongIds[songEntry.id] = checked
-                                            },
-                                            colors = CheckboxDefaults.colors(
-                                                checkedColor = Color(0xFFFF5252),
-                                                uncheckedColor = Color.White.copy(alpha = 0.5f),
-                                                checkmarkColor = Color.White
-                                            ),
-                                            modifier = Modifier.size(28.dp)
-                                        )
-
-                                        Spacer(modifier = Modifier.width(8.dp))
-
-                                        // Artwork
-                                        if (songEntry.imageUrl.isNotEmpty()) {
-                                            AsyncImage(
-                                                model = songEntry.imageUrl,
-                                                contentDescription = null,
-                                                contentScale = ContentScale.Crop,
-                                                modifier = Modifier
-                                                    .size(44.dp)
-                                                    .clip(RoundedCornerShape(4.dp))
-                                            )
-                                        } else {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(44.dp)
-                                                    .clip(RoundedCornerShape(4.dp))
-                                                .background(SpotifyColors.surface),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Default.MusicNote,
-                                                    contentDescription = null,
-                                                    tint = Color.Gray
-                                                )
-                                            }
-                                        }
-
-                                        Spacer(modifier = Modifier.width(10.dp))
-
-                                        // Song Details
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                                Text(
-                                                    text = songEntry.title,
-                                                    fontFamily = SpotifyMixFontFamily,
-                                                    fontWeight = FontWeight.Bold,
-                                                    fontSize = 13.sp,
-                                                    color = Color.White,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.weight(1f, fill = false)
-                                                )
-
-                                                Spacer(modifier = Modifier.width(6.dp))
-
-                                                if (isKeepDefault) {
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .clip(RoundedCornerShape(4.dp))
-                                                            .background(SpotifyColors.green)
-                                                            .padding(horizontal = 5.dp, vertical = 1.dp)
-                                                    ) {
-                                                        Text(
-                                                            text = "KEEP",
-                                                            fontFamily = SpotifyMixFontFamily,
-                                                            fontWeight = FontWeight.ExtraBold,
-                                                            fontSize = 8.sp,
-                                                            color = Color.Black
-                                                        )
-                                                    }
-                                                } else {
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .clip(RoundedCornerShape(4.dp))
-                                                            .background(Color(0xFF333333))
-                                                            .padding(horizontal = 5.dp, vertical = 1.dp)
-                                                    ) {
-                                                        Text(
-                                                            text = "DUP",
-                                                            fontFamily = SpotifyMixFontFamily,
-                                                            fontWeight = FontWeight.Bold,
-                                                            fontSize = 8.sp,
-                                                            color = Color(0xFFFF5252)
-                                                        )
-                                                    }
-                                                }
-                                            }
-
-                                            Spacer(modifier = Modifier.height(2.dp))
-
-                                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                                Text(
-                                                    text = songEntry.artist.ifEmpty { "Unknown Artist" },
-                                                    fontFamily = SpotifyMixFontFamily,
-                                                    fontSize = 11.sp,
-                                                    color = SpotifyColors.lightGrey,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.weight(1f, fill = false)
-                                                )
-                                                if (songEntry.durationMs > 0) {
-                                                    Text(
-                                                        text = " • ${formatMs(songEntry.durationMs)}",
-                                                        fontFamily = SpotifyMixFontFamily,
-                                                        fontSize = 11.sp,
-                                                        color = Color.Gray
-                                                    )
-                                                }
-                                            }
-
-                                            Text(
-                                                text = "ID: ${songEntry.id}",
-                                                fontFamily = FontFamily.Monospace,
-                                                fontSize = 9.sp,
-                                                color = Color.White.copy(alpha = 0.3f),
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-
-                                        // Individual delete trash button
-                                        IconButton(
-                                            onClick = { songToDelete = songEntry },
-                                            modifier = Modifier.size(32.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.DeleteOutline,
-                                                contentDescription = "Delete Track",
-                                                tint = Color(0xFFFF5252),
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
+                        items(current, key = { it.keep.id }) { group ->
+                            GroupCard(
+                                group = group,
+                                keep = keptSong(group),
+                                enabled = progress == null,
+                                onKeep = { keepChoice[group.keep.id] = it.id },
+                                onRemove = { pending = PendingRemoval("\"${group.keep.title}\"", copiesToRemove(group)) }
+                            )
                         }
-
-                        item {
-                            Spacer(modifier = Modifier.height(80.dp))
-                        }
-                    }
-                }
-
-                // Bottom Floating Action Bar for Selected Deletions
-                if (selectedCount > 0 && !isProcessing) {
-                    Surface(
-                        color = Color(0xFF1E1E1E),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 10.dp)
-                            .border(1.dp, Color(0xFFFF5252).copy(alpha = 0.4f), RoundedCornerShape(12.dp))
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column {
-                                Text(
-                                    text = "$selectedCount selected",
-                                    fontFamily = SpotifyMixFontFamily,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 14.sp,
-                                    color = Color.White
-                                )
-                                Text(
-                                    text = "Ready to delete from database",
-                                    fontFamily = SpotifyMixFontFamily,
-                                    fontSize = 11.sp,
-                                    color = Color(0xFFFF8A80)
-                                )
-                            }
-
-                            Button(
-                                onClick = { showDeleteSelectedConfirm = true },
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF5252)),
-                                shape = RoundedCornerShape(20.dp),
-                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Delete,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = "Delete Selected ($selectedCount)",
-                                    fontFamily = SpotifyMixFontFamily,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color.White,
-                                    fontSize = 12.sp
-                                )
-                            }
-                        }
+                        item { Spacer(Modifier.height(40.dp)) }
                     }
                 }
             }
         }
     }
 
-    // Auto Clean Confirmation Dialog
-    if (showAutoCleanConfirm) {
+    pending?.let { removal ->
+        val count = removal.copies.size
         AlertDialog(
-            onDismissRequest = { showAutoCleanConfirm = false },
+            onDismissRequest = { pending = null },
             containerColor = SpotifyColors.surface,
-            shape = RoundedCornerShape(12.dp),
             title = {
                 Text(
-                    text = "Auto Clean Duplicates?",
-                    fontFamily = SpotifyMixFontFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 18.sp,
-                    color = Color.White
+                    "Delete ${if (count == 1) "1 copy" else "$count copies"}?",
+                    fontFamily = SpotifyMixFontFamily, fontWeight = FontWeight.Bold, color = Color.White
                 )
             },
             text = {
-                Text(
-                    text = "This will automatically keep the 1st version of each duplicate cluster and permanently delete all other $totalExtraEntries duplicate entries from the Firestore database and all playlists.",
-                    fontFamily = SpotifyMixFontFamily,
-                    fontSize = 14.sp,
-                    color = SpotifyColors.lightGrey
-                )
+                Column {
+                    BodyText(
+                        "Of ${removal.title}. These are deleted for good from your database and storage:",
+                        textAlign = TextAlign.Start
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    removal.copies.take(6).forEach { (copy, _) ->
+                        Text("• ${copy.title} – ${copy.artist}", fontFamily = SpotifyMixFontFamily, fontSize = 13.sp, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    if (count > 6) BodyText("…and ${count - 6} more", textAlign = TextAlign.Start)
+                    Spacer(Modifier.height(8.dp))
+                    BodyText("Playlists and likes move to the copy you keep. This can't be undone.", textAlign = TextAlign.Start)
+                }
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        showAutoCleanConfirm = false
-                        isProcessing = true
-                        coroutineScope.launch {
-                            var deletedCount = 0
-                            try {
-                                for (group in duplicateGroups) {
-                                    for (i in 1 until group.songs.size) {
-                                        repository.deleteTrack(group.songs[i].id)
-                                        deletedCount++
-                                    }
+                        pending = null
+                        scope.launch {
+                            var done = 0
+                            var failed = 0
+                            for ((copy, keep) in removal.copies) {
+                                progress = "Deleting ${done + failed + 1} of $count…"
+                                try {
+                                    repository.removeDuplicate(copy.id, keep.id)
+                                    done++
+                                } catch (e: Exception) {
+                                    failed++
                                 }
-                                selectedSongIds.clear()
-                                statusMessage = "Successfully removed $deletedCount duplicate entries"
-                            } catch (e: Exception) {
-                                statusMessage = "Error cleaning duplicates: ${e.message}"
-                            } finally {
-                                isProcessing = false
                             }
+                            progress = null
+                            message = "Deleted ${if (done == 1) "1 copy" else "$done copies"}" +
+                                if (failed > 0) ". $failed couldn't be deleted: check your connection and try again." else "."
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = SpotifyColors.green)
+                    colors = ButtonDefaults.buttonColors(containerColor = Danger)
                 ) {
-                    Text(
-                        text = "Clean All ($totalExtraEntries)",
-                        fontFamily = SpotifyMixFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.Black
-                    )
+                    Text("Delete", fontFamily = SpotifyMixFontFamily, fontWeight = FontWeight.Bold, color = Color.White)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showAutoCleanConfirm = false }) {
-                    Text(
-                        text = "Cancel",
-                        fontFamily = SpotifyMixFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        color = SpotifyColors.lightGrey
-                    )
-                }
-            }
-        )
-    }
-
-    // Delete Selected Confirmation Dialog
-    if (showDeleteSelectedConfirm) {
-        val targets = selectedSongIds.filter { it.value }.keys.toList()
-        AlertDialog(
-            onDismissRequest = { showDeleteSelectedConfirm = false },
-            containerColor = SpotifyColors.surface,
-            shape = RoundedCornerShape(12.dp),
-            title = {
-                Text(
-                    text = "Delete ${targets.size} selected songs?",
-                    fontFamily = SpotifyMixFontFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 18.sp,
-                    color = Color.White
-                )
-            },
-            text = {
-                Text(
-                    text = "This will permanently delete the ${targets.size} chosen duplicate track(s) from the Firestore database and all playlists. This action cannot be undone.",
-                    fontFamily = SpotifyMixFontFamily,
-                    fontSize = 14.sp,
-                    color = SpotifyColors.lightGrey
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showDeleteSelectedConfirm = false
-                        isProcessing = true
-                        coroutineScope.launch {
-                            var deletedCount = 0
-                            try {
-                                for (id in targets) {
-                                    repository.deleteTrack(id)
-                                    deletedCount++
-                                }
-                                selectedSongIds.clear()
-                                statusMessage = "Successfully deleted $deletedCount duplicate track(s)"
-                            } catch (e: Exception) {
-                                statusMessage = "Error deleting tracks: ${e.message}"
-                            } finally {
-                                isProcessing = false
-                            }
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF5252))
-                ) {
-                    Text(
-                        text = "Delete ${targets.size} Songs",
-                        fontFamily = SpotifyMixFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
-                    )
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showDeleteSelectedConfirm = false }) {
-                    Text(
-                        text = "Cancel",
-                        fontFamily = SpotifyMixFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        color = SpotifyColors.lightGrey
-                    )
-                }
-            }
-        )
-    }
-
-    // Single Duplicate Delete Confirmation Dialog
-    songToDelete?.let { song ->
-        AlertDialog(
-            onDismissRequest = { songToDelete = null },
-            containerColor = SpotifyColors.surface,
-            shape = RoundedCornerShape(12.dp),
-            title = {
-                Text(
-                    text = "Delete duplicate track?",
-                    fontFamily = SpotifyMixFontFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 18.sp,
-                    color = Color.White
-                )
-            },
-            text = {
-                Text(
-                    text = "This will permanently delete \"${song.title}\" (${song.artist}) from the database. This action cannot be undone.",
-                    fontFamily = SpotifyMixFontFamily,
-                    fontSize = 14.sp,
-                    color = SpotifyColors.lightGrey
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val id = song.id
-                        songToDelete = null
-                        isProcessing = true
-                        coroutineScope.launch {
-                            try {
-                                repository.deleteTrack(id)
-                                selectedSongIds.remove(id)
-                                statusMessage = "Deleted duplicate entry successfully"
-                            } catch (e: Exception) {
-                                statusMessage = "Error: ${e.message}"
-                            } finally {
-                                isProcessing = false
-                            }
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF5252))
-                ) {
-                    Text(
-                        text = "Delete",
-                        fontFamily = SpotifyMixFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
-                    )
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { songToDelete = null }) {
-                    Text(
-                        text = "Cancel",
-                        fontFamily = SpotifyMixFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        color = SpotifyColors.lightGrey
-                    )
+                TextButton(onClick = { pending = null }) {
+                    Text("Cancel", fontFamily = SpotifyMixFontFamily, fontWeight = FontWeight.Bold, color = SpotifyColors.lightGrey)
                 }
             }
         )
     }
 }
 
-private fun formatMs(ms: Long): String {
-    val totalSeconds = (ms / 1000).coerceAtLeast(0)
-    val minutes = totalSeconds / 60
-    val seconds = totalSeconds % 60
-    return String.format("%d:%02d", minutes, seconds)
+@Composable
+private fun GroupCard(
+    group: DuplicateGroup,
+    keep: Song,
+    enabled: Boolean,
+    onKeep: (Song) -> Unit,
+    onRemove: () -> Unit
+) {
+    val accent = if (group.isSure) SpotifyColors.green else Amber
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color(0xFF1E1E1E))
+            .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+            .padding(12.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                if (group.isSure) "SAME SONG" else "PROBABLY THE SAME",
+                fontFamily = SpotifyMixFontFamily,
+                fontWeight = FontWeight.Bold,
+                fontSize = 10.sp,
+                color = Color.Black,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(accent)
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(group.reason, fontFamily = SpotifyMixFontFamily, fontSize = 12.sp, color = SpotifyColors.lightGrey, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        Spacer(Modifier.height(8.dp))
+        group.songs.forEach { song ->
+            CopyRow(song, isKept = song.id == keep.id, enabled = enabled) { onKeep(song) }
+        }
+        Spacer(Modifier.height(6.dp))
+        OutlinedButton(
+            onClick = onRemove,
+            enabled = enabled,
+            shape = RoundedCornerShape(18.dp),
+            modifier = Modifier.align(Alignment.End)
+        ) {
+            val extra = group.songs.size - 1
+            Text(
+                "Delete ${if (extra == 1) "the other copy" else "$extra other copies"}",
+                fontFamily = SpotifyMixFontFamily,
+                fontWeight = FontWeight.Bold,
+                color = Danger
+            )
+        }
+    }
 }
+
+@Composable
+private fun CopyRow(song: Song, isKept: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            if (isKept) Icons.Default.RadioButtonChecked else Icons.Default.RadioButtonUnchecked,
+            contentDescription = if (isKept) "Keeping this copy" else "Keep this copy instead",
+            tint = if (isKept) SpotifyColors.green else SpotifyColors.lightGrey,
+            modifier = Modifier.size(22.dp)
+        )
+        Spacer(Modifier.width(10.dp))
+        Box(
+            modifier = Modifier.size(46.dp).clip(RoundedCornerShape(4.dp)).background(SpotifyColors.surface),
+            contentAlignment = Alignment.Center
+        ) {
+            if (song.imageUrl.isNotEmpty()) {
+                AsyncImage(model = thumbnailUrl(song.imageUrl), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            } else {
+                Icon(Icons.Default.MusicNote, null, tint = SpotifyColors.lightGrey)
+            }
+        }
+        Spacer(Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(song.title, fontFamily = SpotifyMixFontFamily, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(
+                listOf(song.artist, formatLength(song.durationMs)).filter { it.isNotEmpty() }.joinToString(" • "),
+                fontFamily = SpotifyMixFontFamily, fontSize = 12.sp, color = SpotifyColors.lightGrey, maxLines = 1, overflow = TextOverflow.Ellipsis
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Text(
+            if (isKept) "KEEP" else "DELETE",
+            fontFamily = SpotifyMixFontFamily,
+            fontWeight = FontWeight.Bold,
+            fontSize = 10.sp,
+            color = if (isKept) SpotifyColors.green else Danger
+        )
+    }
+}
+
+@Composable
+private fun CenterMessage(content: @Composable () -> Unit) {
+    Column(
+        modifier = Modifier.fillMaxSize().padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) { content() }
+}
+
+@Composable
+private fun BodyText(text: String, color: Color = SpotifyColors.lightGrey, textAlign: TextAlign = TextAlign.Center) {
+    Text(text, fontFamily = SpotifyMixFontFamily, fontSize = 13.sp, color = color, textAlign = textAlign, modifier = Modifier.padding(vertical = 2.dp))
+}
+
+private fun formatLength(ms: Long): String =
+    if (ms <= 0) "" else "%d:%02d".format(ms / 60_000, (ms / 1000) % 60)

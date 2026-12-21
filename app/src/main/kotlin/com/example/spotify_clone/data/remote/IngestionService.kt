@@ -18,7 +18,8 @@ data class YouTubeSearchResult(
     val title: String,
     val artist: String,
     val thumbnailUrl: String,
-    val durationText: String
+    val durationText: String,
+    val durationSec: Int = 0
 )
 
 data class IngestionResult(
@@ -153,7 +154,8 @@ class IngestionService(private val context: Context) {
                             title = title,
                             artist = artist,
                             thumbnailUrl = thumb,
-                            durationText = durText
+                            durationText = durText,
+                            durationSec = durSec
                         )
                     )
                 }
@@ -171,6 +173,8 @@ class IngestionService(private val context: Context) {
         videoId: String,
         thumbnailUrl: String,
         playlistId: String? = null,
+        durationSec: Int = 0,
+        bypassDuplicateCheck: Boolean = false,
         onProgressUpdate: ((String) -> Unit)? = null
     ): IngestionResult = withContext(Dispatchers.IO) {
         try {
@@ -180,6 +184,8 @@ class IngestionService(private val context: Context) {
                 put("artist", artist)
                 put("video_id", videoId)
                 put("thumbnail_url", thumbnailUrl)
+                if (durationSec > 0) put("duration_sec", durationSec)
+                if (bypassDuplicateCheck) put("bypass_dedup", true)
                 if (!playlistId.isNullOrEmpty()) {
                     put("playlist_id", playlistId)
                 }

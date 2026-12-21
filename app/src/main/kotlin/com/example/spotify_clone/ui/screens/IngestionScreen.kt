@@ -107,7 +107,7 @@ fun IngestionScreen(
         if (query.isNotEmpty() && !isSearching) {
             if (!force) {
                 // Strict check: if any word or similarity matches existing songs in DB, prompt first!
-                val matches = SongDuplicateMatcher.findMatchesInLibrary(query, allSongs)
+                val matches = SongDuplicateMatcher.findMatchesForQuery(query, allSongs)
                 if (matches.isNotEmpty()) {
                     pendingSearchQuery = query
                     searchDuplicateMatches = matches
@@ -121,7 +121,7 @@ fun IngestionScreen(
         }
     }
 
-    fun executeIngest(item: YouTubeSearchResult) {
+    fun executeIngest(item: YouTubeSearchResult, addAnyway: Boolean = false) {
         if (selectedPlaylistId.isNullOrEmpty()) {
             Toast.makeText(context, "Please select a target playlist first", Toast.LENGTH_SHORT).show()
             isPlaylistDropdownExpanded = true
@@ -136,6 +136,8 @@ fun IngestionScreen(
                 videoId = item.videoId,
                 thumbnailUrl = item.thumbnailUrl,
                 playlistId = selectedPlaylistId,
+                durationSec = item.durationSec,
+                bypassDuplicateCheck = addAnyway,
                 onProgressUpdate = { step ->
                     ingestingMap[item.videoId] = step
                 }
@@ -541,15 +543,15 @@ fun IngestionScreen(
                                             fontSize = 11.sp
                                         )
                                     }
-                                    val itemMatches = remember(item.title, allSongs) {
-                                        SongDuplicateMatcher.findMatchesInLibrary(item.title, allSongs)
+                                    val itemMatches = remember(item, allSongs) {
+                                        SongDuplicateMatcher.findMatchesInLibrary(item.title, allSongs, item.artist, item.durationSec * 1000L, item.videoId)
                                     }
-                                    if (itemMatches.isNotEmpty()) {
+                                    itemMatches.firstOrNull()?.let { (match, result) ->
                                         Text(
-                                            text = "⚠️ In Library (${itemMatches.first().first.title})",
+                                            text = if (result.isSure) "✓ Already in your library" else "Might be in your library: ${match.title}",
                                             fontFamily = SpotifyMixFontFamily,
                                             fontSize = 11.sp,
-                                            color = Color(0xFFFFB300),
+                                            color = if (result.isSure) SpotifyColors.green else Color(0xFFFFB300),
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
@@ -591,7 +593,7 @@ fun IngestionScreen(
                                                 return@Button
                                             }
 
-                                            val matches = SongDuplicateMatcher.findMatchesInLibrary(item.title, allSongs)
+                                            val matches = SongDuplicateMatcher.findMatchesInLibrary(item.title, allSongs, item.artist, item.durationSec * 1000L, item.videoId)
                                             if (matches.isNotEmpty()) {
                                                 pendingIngestItem = item
                                                 ingestDuplicateMatches = matches
@@ -687,7 +689,8 @@ fun IngestionScreen(
                                             artist = entry.artist,
                                             videoId = first.videoId,
                                             thumbnailUrl = first.thumbnailUrl,
-                                            playlistId = selectedPlaylistId
+                                            playlistId = selectedPlaylistId,
+                                            durationSec = first.durationSec
                                         )
                                         csvEntries[idx] = Pair(entry, if (res.success) "Done" else "Failed")
                                     } else {
@@ -876,7 +879,7 @@ fun IngestionScreen(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "Duplicate Found in Library",
+                        text = "Already in your library?",
                         fontFamily = SpotifyMixFontFamily,
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
@@ -887,7 +890,7 @@ fun IngestionScreen(
             text = {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Text(
-                        text = "The song you searched (\"$query\") matches ${searchDuplicateMatches.size} existing track(s) already in your database:",
+                        text = "Your library already has ${if (searchDuplicateMatches.size == 1) "a song" else "songs"} matching \"$query\":",
                         fontFamily = SpotifyMixFontFamily,
                         fontSize = 13.sp,
                         color = SpotifyColors.lightGrey
@@ -936,10 +939,10 @@ fun IngestionScreen(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
-                                    if (matchResult.matchedWords.isNotEmpty()) {
+                                    if (matchResult.reason.isNotEmpty()) {
                                         Text(
-                                            text = "Matched word: " + matchResult.matchedWords.joinToString(", ") { "\"$it\"" },
-                                            color = SpotifyColors.green,
+                                            text = matchResult.reason,
+                                            color = if (matchResult.isSure) SpotifyColors.green else Color(0xFFFFB300),
                                             fontSize = 10.sp,
                                             fontWeight = FontWeight.Bold,
                                             maxLines = 1,
@@ -953,7 +956,7 @@ fun IngestionScreen(
 
                     Spacer(modifier = Modifier.height(12.dp))
                     Text(
-                        text = "Do you want to continue searching YouTube to ingest, or cancel?",
+                        text = "Search YouTube anyway?",
                         fontFamily = SpotifyMixFontFamily,
                         fontSize = 12.sp,
                         color = Color.White.copy(alpha = 0.85f)
@@ -972,7 +975,7 @@ fun IngestionScreen(
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = SpotifyColors.green)
                 ) {
-                    Text("Continue Search", color = Color.Black, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    Text("Search anyway", color = Color.Black, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                 }
             },
             dismissButton = {
@@ -1006,7 +1009,7 @@ fun IngestionScreen(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "Duplicate Song Detected",
+                        text = if (ingestDuplicateMatches.any { it.second.isSure }) "Already in your library" else "Might already be in your library",
                         fontFamily = SpotifyMixFontFamily,
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
@@ -1017,7 +1020,7 @@ fun IngestionScreen(
             text = {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Text(
-                        text = "\"${target.title}\" shares similar words with ${ingestDuplicateMatches.size} existing track(s) in your database:",
+                        text = "\"${target.title}\" looks like ${if (ingestDuplicateMatches.size == 1) "this song" else "these songs"} you already have:",
                         fontFamily = SpotifyMixFontFamily,
                         fontSize = 13.sp,
                         color = SpotifyColors.lightGrey
@@ -1066,10 +1069,10 @@ fun IngestionScreen(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
-                                    if (matchResult.matchedWords.isNotEmpty()) {
+                                    if (matchResult.reason.isNotEmpty()) {
                                         Text(
-                                            text = "Matched word: " + matchResult.matchedWords.joinToString(", ") { "\"$it\"" },
-                                            color = SpotifyColors.green,
+                                            text = matchResult.reason,
+                                            color = if (matchResult.isSure) SpotifyColors.green else Color(0xFFFFB300),
                                             fontSize = 10.sp,
                                             fontWeight = FontWeight.Bold,
                                             maxLines = 1,
@@ -1083,7 +1086,7 @@ fun IngestionScreen(
 
                     Spacer(modifier = Modifier.height(12.dp))
                     Text(
-                        text = "Do you want to continue ingesting this duplicate or cancel the operation?",
+                        text = "Add it anyway? If it is the same song, your library will have two copies.",
                         fontFamily = SpotifyMixFontFamily,
                         fontSize = 12.sp,
                         color = Color.White.copy(alpha = 0.85f)
@@ -1091,23 +1094,52 @@ fun IngestionScreen(
                 }
             },
             confirmButton = {
-                Button(
-                    onClick = {
-                        showIngestDuplicateDialog = false
-                        pendingIngestItem = null
-                        executeIngest(target)
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = SpotifyColors.green)
-                ) {
-                    Text("Continue Ingest", color = Color.Black, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                // For a sure match, using the song already in the library is the main choice
+                val existing = ingestDuplicateMatches.first().first
+                val playlistId = selectedPlaylistId
+                val canUseExisting = !playlistId.isNullOrEmpty()
+                val useExisting = {
+                    showIngestDuplicateDialog = false
+                    pendingIngestItem = null
+                    coroutineScope.launch {
+                        try {
+                            repository.addTrackToPlaylist(playlistId!!, existing.id)
+                            ingestedMap[target.videoId] = true
+                            Toast.makeText(context, "Added the one you have to the playlist", Toast.LENGTH_SHORT).show()
+                        } catch (e: Exception) {
+                            Toast.makeText(context, "Couldn't add it: ${e.message}", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    Unit
+                }
+                val addAnyway = {
+                    showIngestDuplicateDialog = false
+                    pendingIngestItem = null
+                    executeIngest(target, addAnyway = true)
+                }
+                val sureMatch = ingestDuplicateMatches.any { it.second.isSure } && canUseExisting
+                Column(horizontalAlignment = Alignment.End) {
+                    Button(
+                        onClick = if (sureMatch) useExisting else addAnyway,
+                        colors = ButtonDefaults.buttonColors(containerColor = SpotifyColors.green)
+                    ) {
+                        Text(if (sureMatch) "Use the one I have" else "Add anyway", color = Color.Black, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
+                    if (canUseExisting) {
+                        TextButton(onClick = if (sureMatch) addAnyway else useExisting) {
+                            Text(if (sureMatch) "Add a second copy" else "Use the one I have", color = SpotifyColors.green, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
+                    }
                 }
             },
             dismissButton = {
-                TextButton(onClick = {
-                    showIngestDuplicateDialog = false
-                    pendingIngestItem = null
-                }) {
-                    Text("Cancel", color = SpotifyColors.lightGrey, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                Row {
+                    TextButton(onClick = {
+                        showIngestDuplicateDialog = false
+                        pendingIngestItem = null
+                    }) {
+                        Text("Cancel", color = SpotifyColors.lightGrey, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
                 }
             }
         )
