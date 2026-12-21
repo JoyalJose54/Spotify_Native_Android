@@ -60,15 +60,20 @@ Built entirely from scratch utilizing modern Android engineering standards, it f
 * **Spotify Mix Typography:** Styled using the authentic Spotify Mix typeface family (`Spotify Mix Regular`, `Bold`, `Title Bold`, and `Mono`).
 * **Rolling Tabular Time:** Micro-animated playback timers that smoothly transition digits with zero layout shift or horizontal jumping.
 * **Interactive Player Sheet:** Gesture-driven expandable bottom sheet with spring physics, quick action controls, repeat/shuffle modes, and sleep timer.
+* **Smooth Scrolling:** Long playlists scroll smoothly, with right-sized cover images and stable list items.
 
 ### ⚡ 3. Offline-First "Zero-Reload" Architecture
 * **Instant SQLite Room Cache:** Tracks, albums, and playlists load with 0ms delay directly from local Room persistence.
 * **Silent Reactive Sync:** Real-time Firestore synchronization runs silently on background coroutines with non-blocking UI invalidation.
-* **Smart Duplicate Resolver:** Built-in Levenshtein distance and duration matcher (`SongDuplicateMatcher`) detects and merges duplicate tracks across collections.
+* **Smart Duplicate Finder:** `SongDuplicateMatcher` cleans each title down to the song name (no "Official Video", "(From …)" or channel names), then only matches songs whose names agree **and** whose artist, film or length also agree. Remixes, covers, live, slowed and other versions are never treated as copies. Each match is marked *Same song* or *Probably the same*, with the reason.
+* **Duplicate Clean-Up:** The *Duplicates* button in All Songs lets you pick which copy to keep. The other copies are deleted from Firestore and Cloudinary, and the playlists and likes that had them move to the kept copy.
 
 ### 📥 4. High-Throughput Media Ingestion Engine
 * **Automated Audio Ingestion:** Python backend powered by `yt-dlp` VisionOS emulation retrieving pristine 256k AAC streams.
 * **Metadata & Cover Enhancement:** Automated pipeline query against Apple Music / Shazam for studio-master 640x640 album artwork and canonical ID3 tags.
+* **YouTube Cover Fallback:** When no checked album cover is found, the song's own YouTube picture is used, shown whole on a blurred square background (`covers.py`). A wrong cover is never used.
+* **Duplicate Check on Every Add:** The server uses the same matching rules as the app (`dedup.py`) and refuses a song that is surely already in the library, before downloading it. If the length is only known after downloading, it checks again before uploading.
+* **Protected Server:** Every request that does work needs the secret `INGEST_API_KEY`. Uploads get unique names, and files left by failed saves, deleted songs and replaced covers are removed from Cloudinary.
 * **Global Access & Tunneling:** Runs seamlessly on desktop, home server, or mobile Termux with automated Cloudflare/Ngrok tunneling.
 
 ### 💚 5. Everyday Listening
@@ -78,6 +83,11 @@ Built entirely from scratch utilizing modern Android engineering standards, it f
 * **Synced Lyrics:** Lyrics that follow the song, with tap-to-seek. Provided by [LRCLIB](https://lrclib.net), which receives the song's title and artist.
 * **Sharing:** Share a song with a YouTube link, or a playlist as a song list.
 * **Private "All Songs" Lock:** Each user picks their own password. Only a salted hash of it is stored, on the phone.
+* **"Already in Your Library" Check:** When adding songs, search results show *✓ Already in your library* or *Might be in your library*. For a song you already have, *Use the one I have* adds your existing copy to the playlist instead of downloading it again; *Add a second copy* is still possible.
+* **Movable Playlists:** Every playlist, including Liked Songs and Downloads, can be dragged into your own order. The order is saved to your account.
+* **Home Screen Widget:** Shows the cover, title and artist with previous, play/pause and next buttons, which also work when the app is closed.
+* **Equalizer:** Presets, five bands and bass boost, opened from the player.
+* **Your Wrapped:** Story slides built from your play counts (total plays and minutes, your top artist, top songs and top artists), ending with a card you can share.
 
 ---
 
@@ -156,11 +166,14 @@ Spotify_Native_Android/
 │       │   │   ├── components/         # MiniPlayer, PlayerBottomSheet, Dialogs
 │       │   │   ├── screens/            # Home, Search, Library, Ingestion, Album
 │       │   │   └── theme/              # SpotifyColors, SpotifyMix typography, PaletteHelper
-│       │   └── utils/                  # Song duplicate matcher & sorting utilities
+│       │   ├── widget/                 # Now Playing home screen widget
+│       │   └── utils/                  # Duplicate matcher, playlist order, sharing, library lock
 │       └── res/                        # Drawables, Spotify Mix fonts, icons, Lottie animations
 ├── assets/                             # Brand assets, fonts, and animation specs
 ├── cloud_functions/                    # Python audio ingestion service & metadata scripts
 │   ├── main.py                         # High-performance audio download & transcode API
+│   ├── covers.py                       # Finds and checks the right cover for each song
+│   ├── dedup.py                        # Duplicate matching rules (same as the app)
 │   ├── fix_existing_covers.py          # High-resolution artwork upgrade automation
 │   ├── requirements.txt                # Python backend dependencies
 │   ├── README_DEPLOY.md                # 24/7 PC & Termux server deployment guide
