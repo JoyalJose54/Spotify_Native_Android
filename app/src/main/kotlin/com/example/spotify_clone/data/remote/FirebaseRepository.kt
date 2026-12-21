@@ -686,6 +686,38 @@ class FirebaseRepository(private val context: Context) {
         }
     }
 
+    /**
+     * Deletes [duplicateId] after moving everything that pointed at it to [keepId]: playlists keep the
+     * song in the same place, and a like moves over. Then the copy and its files are deleted for good.
+     */
+    suspend fun removeDuplicate(duplicateId: String, keepId: String) = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        require(duplicateId != keepId)
+        val playlists = firestore.collection("playlists").get().await()
+        val batch = firestore.batch()
+        for (doc in playlists.documents) {
+            for (field in listOf("trackIds", "track_ids", "songIds")) {
+                val ids = (doc.get(field) as? List<*>)?.mapNotNull { it?.toString() } ?: continue
+                if (duplicateId !in ids) continue
+                // Keeps the playlist's order, and the song only once
+                val replaced = ids.map { if (it == duplicateId) keepId else it }.distinct()
+                batch.update(doc.reference, field, replaced)
+            }
+        }
+        batch.commit().await()
+
+        auth.currentUser?.uid?.let { uid ->
+            val likes = firestore.collection("users").document(uid).collection("likedSongs")
+            val like = likes.document(duplicateId).get().await()
+            if (like.exists()) {
+                if (!likes.document(keepId).get().await().exists()) {
+                    likes.document(keepId).set(like.data.orEmpty()).await()
+                }
+                likes.document(duplicateId).delete().await()
+            }
+        }
+        deleteTrack(duplicateId)
+    }
+
     suspend fun deleteTrack(trackId: String) = kotlinx.coroutines.withContext(Dispatchers.IO) {
         try {
             // 1. Delete from Firestore tracks collection immediately, keeping its file names for the server

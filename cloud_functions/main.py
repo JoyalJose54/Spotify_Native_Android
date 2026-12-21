@@ -51,6 +51,7 @@ from flask import Flask, request, jsonify
 from pydub import AudioSegment
 
 from covers import find_cover
+import dedup
 
 try:
     import mutagen
@@ -681,7 +682,53 @@ def _normalize(s: str) -> str:
     return s
 
 
-def _find_existing_track(title: str, artist: str, spotify_id: str = "", video_id: str = "") -> str | None:
+# The library's songs as the duplicate matcher sees them, so a batch of songs doesn't read every song each time
+_library_lock = threading.Lock()
+_library_cache: dict = {"at": 0.0, "songs": []}
+LIBRARY_CACHE_SECONDS = 600
+
+
+def _library_features() -> list:
+    with _library_lock:
+        if time.time() - _library_cache["at"] > LIBRARY_CACHE_SECONDS:
+            fields = ["title", "artist", "duration_ms", "durationMs", "video_id", "secure_url"]
+            songs = []
+            for doc in db.collection(TRACKS_COL).select(fields).stream():
+                d = doc.to_dict() or {}
+                songs.append((doc.id, dedup.features(
+                    d.get("title", ""), d.get("artist", ""), d.get("duration_ms") or d.get("durationMs") or 0,
+                    d.get("video_id", ""), d.get("secure_url", ""))))
+            _library_cache.update(at=time.time(), songs=songs)
+            log.info("Loaded %d songs for duplicate checks", len(songs))
+        return list(_library_cache["songs"])
+
+
+def _remember_track(track_id: str, title: str, artist: str, duration_ms: int, video_id: str) -> None:
+    with _library_lock:
+        if _library_cache["at"]:
+            _library_cache["songs"].append((track_id, dedup.features(title, artist, duration_ms, video_id)))
+
+
+def _forget_track(track_id: str) -> None:
+    with _library_lock:
+        _library_cache["songs"] = [s for s in _library_cache["songs"] if s[0] != track_id]
+
+
+def _find_same_recording(title: str, artist: str, duration_ms: int = 0, video_id: str = "") -> str | None:
+    """A song in the library that is surely the same recording, found by dedup.py."""
+    if not db:
+        return None
+    target = dedup.features(title, artist, duration_ms, video_id)
+    for track_id, song in _library_features():
+        match = dedup.compare(target, song)
+        if match and match[0]:
+            log.info("Dedup hit (%s): %s", match[1], track_id)
+            return track_id
+    return None
+
+
+def _find_existing_track(title: str, artist: str, spotify_id: str = "", video_id: str = "",
+                         duration_ms: int = 0) -> str | None:
     """Check Firestore tracks collection for duplicates."""
     if not db:
         return None
@@ -725,7 +772,7 @@ def _find_existing_track(title: str, artist: str, spotify_id: str = "", video_id
         log.info("Dedup hit (alias_keys): %s", snap2[0].id)
         return snap2[0].id
 
-    return None
+    return _find_same_recording(title, artist, duration_ms, video_id)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -956,6 +1003,10 @@ def ingest():
     video_id = (data.get("video_id") or "").strip()
     thumbnail_url = (data.get("thumbnail_url") or data.get("cover_url") or "").strip()
     bypass_dedup = data.get("bypass_dedup") is True
+    try:
+        known_duration_ms = int(float(data.get("duration_sec") or 0) * 1000)
+    except (TypeError, ValueError):
+        known_duration_ms = 0
 
     if not title and not video_id:
         return jsonify({"error": "title or video_id is required"}), 400
@@ -980,7 +1031,7 @@ def ingest():
 
         # 2. Deduplication check across video_id and title/artist
         if not bypass_dedup:
-            existing_id = _find_existing_track(title, artist, video_id=found_vid)
+            existing_id = _find_existing_track(title, artist, video_id=found_vid, duration_ms=known_duration_ms)
             if existing_id:
                 log.info("Dedup hit for '%s - %s' (vid=%s) -> track %s", title, artist, found_vid, existing_id)
                 if playlist_id:
@@ -1002,6 +1053,18 @@ def ingest():
                 }), 500
 
             log.info("Audio downloaded & transcoded to M4A ✓ (%d ms)", duration_ms)
+
+            # The real length can show it's a song we already have, before anything is uploaded
+            if not bypass_dedup and not known_duration_ms:
+                existing_id = _find_same_recording(title, artist, duration_ms, found_vid or "")
+                if existing_id:
+                    if playlist_id:
+                        _link_to_playlist(playlist_id, existing_id)
+                    return jsonify({
+                        "status": "duplicate",
+                        "track_id": existing_id,
+                        "message": f"Song already exists (id={existing_id}). Linked to playlist."
+                    })
 
             # 4. Upload Audio and Artwork to Cloudinary concurrently
             audio_pid = _new_public_id("audio", artist, title)
@@ -1051,6 +1114,7 @@ def ingest():
                 quality="256k_aac_high",
                 video_id=found_vid or "",
             )
+            _remember_track(track_id, title, artist, duration_ms, found_vid or "")
         except Exception:
             # Don't leave files behind that no song uses
             cloudinary.uploader.destroy(audio_pid, resource_type="video")
@@ -1097,6 +1161,7 @@ def delete_track():
         return jsonify({"error": "track_id is required"}), 400
     if not db:
         return jsonify({"error": "The database is not connected"}), 503
+    _forget_track(track_id)
 
     try:
         track_ref = db.collection(TRACKS_COL).document(track_id)

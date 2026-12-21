@@ -63,6 +63,7 @@ import com.example.spotify_clone.data.models.Song
 import com.example.spotify_clone.ui.components.PlaylistCollage
 import com.example.spotify_clone.ui.components.CreateOptionsSheet
 import com.example.spotify_clone.ui.theme.SpotifyColors
+import com.example.spotify_clone.utils.PlaylistOrderUtils
 import com.example.spotify_clone.utils.songCount
 import com.example.spotify_clone.ui.theme.SpotifyMixFontFamily
 
@@ -72,6 +73,7 @@ fun LibraryScreen(
     allSongs: List<Song>,
     likedSongs: List<Song>,
     downloadedSongs: List<Song>,
+    playlistOrder: List<String> = emptyList(),
     onPlaylistClick: (Playlist) -> Unit,
     onCreatePlaylist: (String) -> Unit,
     onReorderPlaylists: (List<String>) -> Unit = {},
@@ -84,20 +86,25 @@ fun LibraryScreen(
     var showCreateOptionsSheet by remember { mutableStateOf(false) }
     var newPlaylistName by remember { mutableStateOf("") }
 
-    var localPlaylists by remember(playlists) { mutableStateOf(playlists) }
     var draggingPlaylistId by remember { mutableStateOf<String?>(null) }
     var dragOffsetY by remember { mutableStateOf(0f) }
     val density = LocalDensity.current
     val itemHeightPx = with(density) { 76.dp.toPx() }
 
     val filters = listOf("Playlists", "Artists", "Albums")
-    val pinned = remember(allSongs, likedSongs, downloadedSongs) {
-        listOf(
-            Playlist(id = Playlist.ALL_SONGS_ID, name = "All Songs", tracks = allSongs),
+    val pinned = remember(allSongs) {
+        listOf(Playlist(id = Playlist.ALL_SONGS_ID, name = "All Songs", tracks = allSongs))
+    }
+    // Liked Songs and Downloads can be moved like any playlist; until they have been, they stay on top
+    val movable = remember(playlists, likedSongs, downloadedSongs, playlistOrder) {
+        val builtIn = listOf(
             Playlist(id = Playlist.LIKED_SONGS_ID, name = "Liked Songs", tracks = likedSongs),
             Playlist(id = Playlist.DOWNLOADS_ID, name = "Downloads", tracks = downloadedSongs)
         )
+        if (builtIn.none { it.id in playlistOrder }) builtIn + playlists
+        else PlaylistOrderUtils.sortPlaylistsByOrder(builtIn + playlists, playlistOrder)
     }
+    var localPlaylists by remember(movable) { mutableStateOf(movable) }
 
     Column(
         modifier = modifier
@@ -230,6 +237,7 @@ fun LibraryScreen(
                 items(localPlaylists, key = { "grid_${it.id}" }) { pl ->
                     PlaylistGridCard(
                         playlist = pl,
+                        currentTracks = pl.tracks.take(4),
                         onClick = { onPlaylistClick(pl) }
                     )
                 }
@@ -363,7 +371,8 @@ fun LibraryScreen(
                                 Spacer(modifier = Modifier.height(4.dp))
                                 val curator = if (pl.owner.isNotEmpty()) pl.owner else "User"
                                 Text(
-                                    text = "Playlist • $curator • ${songCount(pl.trackCount)}",
+                                    text = if (pl.isBuiltIn) "Playlist • ${songCount(pl.tracks.size)}"
+                                    else "Playlist • $curator • ${songCount(pl.trackCount)}",
                                     fontFamily = SpotifyMixFontFamily,
                                     fontSize = 13.sp,
                                     color = SpotifyColors.lightGrey,
@@ -480,7 +489,8 @@ fun PlaylistGridCard(
 
         Spacer(modifier = Modifier.height(2.dp))
 
-        val sub = if (playlist.isBuiltIn) "Pinned • ${songCount(playlist.tracks.size)}"
+        val sub = if (playlist.id == Playlist.ALL_SONGS_ID) "Pinned • ${songCount(playlist.tracks.size)}"
+        else if (playlist.isBuiltIn) "Playlist • ${songCount(playlist.tracks.size)}"
         else "Playlist • ${songCount(playlist.trackCount)}"
 
         Text(

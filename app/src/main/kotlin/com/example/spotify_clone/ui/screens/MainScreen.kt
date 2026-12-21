@@ -291,6 +291,7 @@ fun MainScreen(
                                 allSongs = allSongs,
                                 likedSongs = likedSongs,
                                 downloadedSongs = downloadedSongs,
+                                playlistOrder = playlistOrder,
                                 onPlaylistClick = openPlaylist,
                                 onCreatePlaylist = { name ->
                                     scope.launch {
