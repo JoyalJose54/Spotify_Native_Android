@@ -29,11 +29,11 @@
 
   <p align="center">
     <a href="#-key-features">Key Features</a> •
-    <a href="#-system-architecture">Architecture</a> •
-    <a href="#-database-design">Database</a> •
-    <a href="#-tech-stack">Tech Stack</a> •
+    <a href="#%EF%B8%8F-system-architecture">Architecture</a> •
+    <a href="#%EF%B8%8F-database-design">Database</a> •
+    <a href="#%EF%B8%8F-tech-stack">Tech Stack</a> •
     <a href="#-getting-started">Getting Started</a> •
-    <a href="#-backend-ingestion-pipeline">Backend Pipeline</a> •
+    <a href="#%EF%B8%8F-backend-ingestion-pipeline">Backend Pipeline</a> •
     <a href="#-security--credentials">Security</a>
   </p>
 
@@ -74,7 +74,7 @@ A local **Room (SQLite)** copy of the song library lets the app show songs befor
 * **Animated Splash:** A Lottie intro that can be skipped with a tap.
 
 ### 🗄️ 3. Own Database with Offline-First Sync
-* **Cloud Firestore Database:** Songs, playlists and each user's data are stored in the project's own database. See [Database Design](#-database-design).
+* **Cloud Firestore Database:** Songs, playlists and each user's data are stored in the project's own database. See [Database Design](#%EF%B8%8F-database-design).
 * **Instant Local Library:** Songs load from the Room (SQLite) copy first, then update when Firestore answers.
 * **Live Sync:** One shared Firestore listener keeps every screen up to date. Only songs that changed are written to the local database.
 * **Three-Step Song Lookup:** Songs are looked up in memory, then in Room, and only then in Firestore, in groups of 30.
