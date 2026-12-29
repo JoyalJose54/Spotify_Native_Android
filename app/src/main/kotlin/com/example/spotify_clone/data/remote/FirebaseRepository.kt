@@ -110,6 +110,9 @@ class FirebaseRepository(private val context: Context) {
         // Files of deleted songs that the server could not remove last time
         repositoryScope.launch { ingestionService.retryPendingDeletions() }
 
+        // If the server is on, it learns which account's waiting list to read
+        repositoryScope.launch { ingestionService.checkStatus() }
+
         // 1. Immediately emit Room cache (0ms instant startup)
         repositoryScope.launch {
             try {

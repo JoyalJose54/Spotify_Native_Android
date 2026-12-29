@@ -92,3 +92,6 @@ backend.log
 */.hyperframes/
 .agent/
 
+
+# Accounts the waiting list is read for
+cloud_functions/waiting_list_users.*

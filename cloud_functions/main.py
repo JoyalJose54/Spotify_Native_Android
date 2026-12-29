@@ -52,6 +52,7 @@ from pydub import AudioSegment
 
 from covers import find_cover
 import dedup
+import waiting_list
 
 try:
     import mutagen
@@ -85,6 +86,17 @@ def _require_api_key():
     if request.path == "/ping" and "X-Api-Key" not in request.headers:
         return None
     return jsonify({"error": "Wrong or missing server key"}), 401
+
+
+@app.before_request
+def _remember_account():
+    """The waiting list is only read for accounts whose app has the right key."""
+    uid = request.headers.get("X-User-Id")
+    if uid and _has_valid_key():
+        try:
+            waiting_list.remember_user(uid)
+        except Exception as e:
+            log.warning("Could not remember the account for the waiting list: %s", e)
 
 # Firebase Admin
 _raw_cred = os.environ.get("FIREBASE_CREDENTIALS_JSON", "../database/firebase-key.json")
@@ -1268,4 +1280,9 @@ def refresh_cover():
 # ─────────────────────────────────────────────────────────────────────────────
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 8080))
+    try:
+        # Adds songs that were saved in the app while this server was off
+        waiting_list.start(db, port, INGEST_API_KEY)
+    except Exception as e:
+        log.warning("Waiting list could not start: %s", e)
     app.run(host="0.0.0.0", port=port, debug=False, threaded=True)

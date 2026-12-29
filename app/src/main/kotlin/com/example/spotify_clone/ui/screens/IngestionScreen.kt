@@ -34,7 +34,12 @@ import com.example.spotify_clone.data.models.Song
 import com.example.spotify_clone.data.remote.CsvEntry
 import com.example.spotify_clone.data.remote.FirebaseRepository
 import com.example.spotify_clone.data.remote.IngestionService
+import com.example.spotify_clone.data.remote.WaitingList
+import com.example.spotify_clone.data.remote.WaitingSong
+import com.example.spotify_clone.data.remote.WaitingSongs
 import com.example.spotify_clone.data.remote.YouTubeSearchResult
+import com.example.spotify_clone.ui.components.SaveForLaterCard
+import com.example.spotify_clone.ui.components.WaitingListTab
 import com.example.spotify_clone.ui.theme.SpotifyColors
 import com.example.spotify_clone.ui.theme.SpotifyMixFontFamily
 import com.example.spotify_clone.utils.MatchResult
@@ -52,10 +57,14 @@ fun IngestionScreen(
     val coroutineScope = rememberCoroutineScope()
     val ingestionService = remember { IngestionService(context) }
 
-    var selectedTab by remember { mutableIntStateOf(0) } // 0: Search, 1: CSV Batch
+    var selectedTab by remember { mutableIntStateOf(0) } // 0: Search, 1: CSV Batch, 2: Waiting list
 
     var isOnline by remember { mutableStateOf(false) }
     var isCheckingStatus by remember { mutableStateOf(true) }
+    var hasCheckedStatus by remember { mutableStateOf(false) }
+
+    val waitingList = remember { WaitingList(context) }
+    val waitingSongs by remember { waitingList.stream() }.collectAsState(initial = WaitingSongs())
 
     val userPlaylists by repository.streamPlaylists().collectAsState(initial = emptyList())
     val allSongs by repository.streamAllSongs().collectAsState(initial = emptyList())
@@ -73,6 +82,8 @@ fun IngestionScreen(
     var pendingSearchQuery by remember { mutableStateOf<String?>(null) }
     var searchDuplicateMatches by remember { mutableStateOf<List<Pair<Song, MatchResult>>>(emptyList()) }
     var showSearchDuplicateDialog by remember { mutableStateOf(false) }
+    // The dialog's question is about saving for later instead of searching
+    var isDuplicateDialogForSaving by remember { mutableStateOf(false) }
 
     var pendingIngestItem by remember { mutableStateOf<YouTubeSearchResult?>(null) }
     var ingestDuplicateMatches by remember { mutableStateOf<List<Pair<Song, MatchResult>>>(emptyList()) }
@@ -87,7 +98,7 @@ fun IngestionScreen(
                     searchResults = results
                     if (results.isEmpty()) {
                         if (!isOnline) {
-                            Toast.makeText(context, "Backend is offline. Check settings or Wi-Fi.", Toast.LENGTH_LONG).show()
+                            Toast.makeText(context, "The laptop server is off. You can save the song for later.", Toast.LENGTH_LONG).show()
                         } else {
                             Toast.makeText(context, "No results found for \"$query\"", Toast.LENGTH_SHORT).show()
                         }
@@ -111,6 +122,7 @@ fun IngestionScreen(
                 if (matches.isNotEmpty()) {
                     pendingSearchQuery = query
                     searchDuplicateMatches = matches
+                    isDuplicateDialogForSaving = false
                     showSearchDuplicateDialog = true
                 } else {
                     performSearch(query)
@@ -118,6 +130,41 @@ fun IngestionScreen(
             } else {
                 performSearch(query)
             }
+        }
+    }
+
+    fun saveForLater(query: String) {
+        val playlist = userPlaylists.firstOrNull { it.id == selectedPlaylistId } ?: return
+        coroutineScope.launch {
+            val message = try {
+                val sent = waitingList.save(WaitingSong(title = query, playlistId = playlist.id, playlistName = playlist.name))
+                searchQuery = ""
+                if (sent) "Saved. It's added when the laptop server is on." else "Saved on this phone. It's sent when you have internet."
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                "Couldn't save it: ${e.message}"
+            }
+            Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    fun askToSaveForLater() {
+        val query = searchQuery.trim()
+        if (query.isEmpty()) return
+        if (userPlaylists.none { it.id == selectedPlaylistId }) {
+            Toast.makeText(context, "Please select a target playlist first", Toast.LENGTH_SHORT).show()
+            isPlaylistDropdownExpanded = true
+            return
+        }
+        val matches = SongDuplicateMatcher.findMatchesForQuery(query, allSongs)
+        if (matches.isEmpty()) {
+            saveForLater(query)
+        } else {
+            pendingSearchQuery = query
+            searchDuplicateMatches = matches
+            isDuplicateDialogForSaving = true
+            showSearchDuplicateDialog = true
         }
     }
 
@@ -168,6 +215,7 @@ fun IngestionScreen(
             isCheckingStatus = true
             isOnline = ingestionService.checkStatus()
             isCheckingStatus = false
+            hasCheckedStatus = true
             delay(5000)
         }
     }
@@ -395,7 +443,7 @@ fun IngestionScreen(
                     onClick = { selectedTab = 0 },
                     text = {
                         Text(
-                            text = "Search YouTube",
+                            text = "Search",
                             fontFamily = SpotifyMixFontFamily,
                             fontWeight = FontWeight.Bold,
                             color = if (selectedTab == 0) SpotifyColors.green else SpotifyColors.lightGrey
@@ -411,6 +459,20 @@ fun IngestionScreen(
                             fontFamily = SpotifyMixFontFamily,
                             fontWeight = FontWeight.Bold,
                             color = if (selectedTab == 1) SpotifyColors.green else SpotifyColors.lightGrey
+                        )
+                    }
+                )
+                Tab(
+                    selected = selectedTab == 2,
+                    onClick = { selectedTab = 2 },
+                    text = {
+                        val unfinished = waitingSongs.songs.count { !it.isFinished }
+                        Text(
+                            text = if (unfinished > 0) "Waiting ($unfinished)" else "Waiting",
+                            fontFamily = SpotifyMixFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            color = if (selectedTab == 2) SpotifyColors.green else SpotifyColors.lightGrey
                         )
                     }
                 )
@@ -455,6 +517,10 @@ fun IngestionScreen(
                         shape = RoundedCornerShape(24.dp),
                         modifier = Modifier.fillMaxWidth().height(48.dp)
                     )
+                }
+
+                if (hasCheckedStatus && !isOnline) {
+                    SaveForLaterCard(query = searchQuery.trim(), onSave = { askToSaveForLater() })
                 }
 
                 if (searchResults.isEmpty()) {
@@ -619,6 +685,12 @@ fun IngestionScreen(
                         }
                     }
                 }
+            } else if (selectedTab == 2) {
+                WaitingListTab(
+                    list = waitingSongs,
+                    onRetry = { waitingList.retry(it) },
+                    onRemove = { waitingList.remove(it) }
+                )
             } else {
                 // ── TAB 2: BATCH CSV INGESTION ─────────────────────────────────────
                 Column(
@@ -956,7 +1028,7 @@ fun IngestionScreen(
 
                     Spacer(modifier = Modifier.height(12.dp))
                     Text(
-                        text = "Search YouTube anyway?",
+                        text = if (isDuplicateDialogForSaving) "Save it for later anyway?" else "Search YouTube anyway?",
                         fontFamily = SpotifyMixFontFamily,
                         fontSize = 12.sp,
                         color = Color.White.copy(alpha = 0.85f)
@@ -970,12 +1042,12 @@ fun IngestionScreen(
                         showSearchDuplicateDialog = false
                         pendingSearchQuery = null
                         if (q != null) {
-                            triggerSearch(true)
+                            if (isDuplicateDialogForSaving) saveForLater(q) else triggerSearch(true)
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = SpotifyColors.green)
                 ) {
-                    Text("Search anyway", color = Color.Black, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    Text(if (isDuplicateDialogForSaving) "Save anyway" else "Search anyway", color = Color.Black, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                 }
             },
             dismissButton = {

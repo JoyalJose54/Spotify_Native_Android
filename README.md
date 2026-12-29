@@ -97,6 +97,7 @@ A local **Room (SQLite)** copy of the song library lets the app show songs befor
 * **YouTube Cover Fallback:** If Apple Music has no confirmed match, the official audio video's album art is used, then the song's own YouTube picture, shown whole on a blurred square background. A cover that can't be checked is refused.
 * **Duplicate Check on Every Add:** The server uses the same matching rules as the app (`dedup.py`) and refuses a song that is surely already in the library, before downloading it. If the length is only known after downloading, it checks again before uploading.
 * **"Already in Your Library" Check:** When adding songs, search results show *✓ Already in your library* or *Might be in your library*. For a song you already have, *Use the one I have* adds your existing copy to the playlist instead of downloading it again; *Add a second copy* is still possible.
+* **Waiting List:** Songs can be saved while the server is off: share a video from YouTube to the app, or type a name in Smart Ingestion. The server adds them one by one when it next starts (`waiting_list.py`), and the *Waiting* tab shows the status of each one. A song that fails is tried 3 times, and only accounts whose app has the server key are read.
 * **Protected Server:** Every request that does work needs the secret `INGEST_API_KEY`. Uploads get unique names, and files left by failed saves, deleted songs and replaced covers are removed from Cloudinary.
 * **Runs Anywhere:** Use it on a PC, a home server or an Android phone with Termux, over local Wi-Fi or a permanent Ngrok address. The app shows whether the server is online and lets you change its address.
 * **Desktop Server Manager:** A Windows control panel (`spotify_server_control.py`) starts and stops the server and tunnel, shows live logs and checks that the server is healthy. It can also start with Windows.
@@ -184,6 +185,8 @@ graph TD
 6. The song is saved in Firestore and added to the chosen playlist. If saving fails, the uploaded files are removed.
 7. The app's live listener receives the new song and saves it in Room.
 
+With the server off, the song goes to the waiting list in Firestore instead. When the server starts, it sends each waiting song through steps 2–7.
+
 ---
 
 ## 🗃️ Database Design
@@ -200,7 +203,8 @@ users/{uid}                 name, email, playlistOrder[]
   ├── likedSongs/{trackId}      likedAt
   ├── playCounts/{trackId}      count
   ├── recentlyPlayed/{trackId}  trackId, playedAt
-  └── recentSearches/{trackId}  trackId, searchedAt
+  ├── recentSearches/{trackId}  trackId, searchedAt
+  └── songRequests/{requestId}  title, artist, videoId, playlistId, status, message, attempts, createdAt
 ```
 
 ### On the phone
@@ -276,6 +280,7 @@ Spotify_Native_Android/
 │   ├── main.py                         # Flask API: search, add, delete & refresh covers
 │   ├── covers.py                       # Finds and checks the right cover for each song
 │   ├── dedup.py                        # Duplicate matching rules (same as the app)
+│   ├── waiting_list.py                 # Adds songs that were saved while the server was off
 │   ├── fix_existing_covers.py          # Upgrades covers of songs already in the library
 │   ├── requirements.txt                # Python dependencies
 │   ├── README_DEPLOY.md                # 24/7 PC & Termux server deployment guide
