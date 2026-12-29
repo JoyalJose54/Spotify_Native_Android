@@ -8,7 +8,10 @@ echo.
 cd /d "%~dp0cloud_functions"
 
 echo [1/2] Starting Python Backend on http://127.0.0.1:8080...
-start "Spotify Backend Server" cmd /k "python main.py"
+rem The server needs the Python that has its packages, which may not be the first one Windows finds
+set "PY=python"
+if exist "C:\Python313\python.exe" set "PY=C:\Python313\python.exe"
+start "Spotify Backend Server" cmd /k "%PY% main.py"
 
 set NGROK_DOMAIN=your-subdomain.ngrok-free.dev
 if exist "%~dp0ngrok_domain.txt" (
