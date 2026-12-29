@@ -3,6 +3,7 @@ package com.example.spotify_clone.data.remote
 import android.content.Context
 import android.util.Log
 import com.example.spotify_clone.BuildConfig
+import com.google.firebase.auth.FirebaseAuth
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -49,7 +50,10 @@ class IngestionService(private val context: Context) {
         .writeTimeout(60, TimeUnit.SECONDS)
         .addInterceptor { chain ->
             // The server refuses requests without this key
-            chain.proceed(chain.request().newBuilder().header("X-Api-Key", BuildConfig.SERVER_KEY).build())
+            val request = chain.request().newBuilder().header("X-Api-Key", BuildConfig.SERVER_KEY)
+            // Tells the server whose waiting list to read
+            FirebaseAuth.getInstance().currentUser?.uid?.let { request.header("X-User-Id", it) }
+            chain.proceed(request.build())
         }
         .build()
 
